@@ -29,7 +29,7 @@ enum PP {
         endPoint: .bottomTrailing
     )
 
-    static let cornerRadius: CGFloat = 20
+    static let cornerRadius: CGFloat = 16
 }
 
 // MARK: - Colour helpers
@@ -67,7 +67,10 @@ struct PPCardModifier: ViewModifier {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(PP.card, in: RoundedRectangle(cornerRadius: PP.cornerRadius, style: .continuous))
-            .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 3)
+            .overlay(
+                RoundedRectangle(cornerRadius: PP.cornerRadius, style: .continuous)
+                    .stroke(PP.hairline, lineWidth: 0.5)
+            )
     }
 }
 

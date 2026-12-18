@@ -70,6 +70,17 @@ enum EnvelopeName: String, Codable, CaseIterable, Identifiable {
         case .goalPocket: return "lock.fill"
         }
     }
+
+    var artAssetName: String {
+        switch self {
+        case .food: return "FoodArt"
+        case .commute: return "CommuteArt"
+        case .essentials: return "EssentialsArt"
+        case .lifestyle: return "LifestyleArt"
+        case .buffer: return "BufferArt"
+        case .goalPocket: return "GoalVaultArt"
+        }
+    }
 }
 
 enum SpendStatus: String, Codable {
@@ -188,6 +199,33 @@ struct ActionLogEntry: Codable, Identifiable {
     }
 }
 
+struct GoalItem: Codable, Identifiable, Hashable {
+    let goalId: String
+    let name: String
+    let targetAmountPaisa: Int
+    let savedPaisa: Int
+    let targetDate: String
+    let dailySavingNeededPaisa: Int
+    let createdAt: String
+
+    var id: String { goalId }
+
+    var progress: Double {
+        guard targetAmountPaisa > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(savedPaisa) / Double(targetAmountPaisa)))
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case goalId = "goal_id"
+        case name
+        case targetAmountPaisa = "target_amount_paisa"
+        case savedPaisa = "saved_paisa"
+        case targetDate = "target_date"
+        case dailySavingNeededPaisa = "daily_saving_needed_paisa"
+        case createdAt = "created_at"
+    }
+}
+
 struct WalletState: Codable {
     let userId: String
     let kycLevel: KYCLevel
@@ -198,9 +236,11 @@ struct WalletState: Codable {
     let envelopes: [String: Envelope]
     let pendingTopups: [EMandateTopUp]
     let actionLog: [ActionLogEntry]
+    let goals: [GoalItem]?
     let monthEndDate: String?
     let autopayCapPaisa: Int
     let mandatePaused: Bool
+    let aaConsentGranted: Bool?
 
     func envelope(_ name: EnvelopeName) -> Envelope {
         envelopes[name.rawValue] ?? Envelope(name: name, balancePaisa: 0, allocatedPaisa: 0)
@@ -216,9 +256,11 @@ struct WalletState: Codable {
         case envelopes
         case pendingTopups = "pending_topups"
         case actionLog = "action_log"
+        case goals
         case monthEndDate = "month_end_date"
         case autopayCapPaisa = "autopay_cap_paisa"
         case mandatePaused = "mandate_paused"
+        case aaConsentGranted = "aa_consent_granted"
     }
 }
 
@@ -279,6 +321,7 @@ struct OnboardingPlan: Codable {
     let goalAmountPaisa: Int
     let goalDeadlineDays: Int?
     let spendingWeakness: String?
+    let patternFindings: [String]?
     let reasoningSummary: String
 
     enum CodingKeys: String, CodingKey {
@@ -288,6 +331,7 @@ struct OnboardingPlan: Codable {
         case goalAmountPaisa = "goal_amount_paisa"
         case goalDeadlineDays = "goal_deadline_days"
         case spendingWeakness = "spending_weakness"
+        case patternFindings = "pattern_findings"
         case reasoningSummary = "reasoning_summary"
     }
 }
@@ -349,6 +393,169 @@ struct RealityCheckResponse: Codable {
     let options: [RealityCheckOption]
 }
 
+struct CategorizedHighlight: Codable, Identifiable {
+    let txnId: String
+    let merchantName: String
+    let amountPaisa: Int
+    let envelope: EnvelopeName
+    let reason: String
+
+    var id: String { txnId }
+
+    enum CodingKeys: String, CodingKey {
+        case txnId = "txn_id"
+        case merchantName = "merchant_name"
+        case amountPaisa = "amount_paisa"
+        case envelope
+        case reason
+    }
+}
+
+struct SpendPulseResponse: Codable {
+    let headline: String
+    let insight: String
+    let suggestedActionTitle: String?
+    let shiftFrom: EnvelopeName?
+    let shiftTo: EnvelopeName?
+    let shiftAmountPaisa: Int?
+    let goalId: String?
+    let highlights: [CategorizedHighlight]
+
+    enum CodingKeys: String, CodingKey {
+        case headline
+        case insight
+        case suggestedActionTitle = "suggested_action_title"
+        case shiftFrom = "shift_from"
+        case shiftTo = "shift_to"
+        case shiftAmountPaisa = "shift_amount_paisa"
+        case goalId = "goal_id"
+        case highlights
+    }
+}
+
+enum PilotIntent: String, Codable {
+    case generalAdvice = "GENERAL_ADVICE"
+    case rebalanceShift = "REBALANCE_SHIFT"
+    case impulseCheck = "IMPULSE_CHECK"
+    case createGoal = "CREATE_GOAL"
+    case transactionAudit = "TRANSACTION_AUDIT"
+}
+
+struct ProposedShift: Codable {
+    let fromEnvelope: EnvelopeName
+    let toEnvelope: EnvelopeName
+    let amountPaisa: Int
+    let reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case fromEnvelope = "from_envelope"
+        case toEnvelope = "to_envelope"
+        case amountPaisa = "amount_paisa"
+        case reason
+    }
+}
+
+struct ProposedPurchase: Codable {
+    let purchaseDesc: String
+    let amountPaisa: Int
+    let envelope: EnvelopeName
+
+    enum CodingKeys: String, CodingKey {
+        case purchaseDesc = "purchase_desc"
+        case amountPaisa = "amount_paisa"
+        case envelope
+    }
+}
+
+struct ProposedGoal: Codable {
+    let name: String
+    let targetAmountPaisa: Int
+    let targetDays: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case targetAmountPaisa = "target_amount_paisa"
+        case targetDays = "target_days"
+    }
+}
+
+struct PilotChatRequest: Codable {
+    let message: String
+    let history: [String]
+}
+
+struct DPDPConsentRequest: Codable {
+    let granted: Bool
+}
+
+struct CoolOffRequest: Codable {
+    let purchaseDesc: String
+    let amountPaisa: Int
+
+    enum CodingKeys: String, CodingKey {
+        case purchaseDesc = "purchase_desc"
+        case amountPaisa = "amount_paisa"
+    }
+}
+
+struct FundGoalRequest: Codable {
+    let amountPaisa: Int
+    let sourceEnvelope: EnvelopeName?
+
+    enum CodingKeys: String, CodingKey {
+        case amountPaisa = "amount_paisa"
+        case sourceEnvelope = "source_envelope"
+    }
+}
+
+struct AudioTranscribeRequest: Codable {
+    let audioBase64: String
+    let mimeType: String
+
+    enum CodingKeys: String, CodingKey {
+        case audioBase64 = "audio_base64"
+        case mimeType = "mime_type"
+    }
+}
+
+struct AudioTranscribeResponse: Codable {
+    let transcript: String
+}
+
+struct PilotChatAPIResponse: Codable {
+    let reply: String
+    let intent: PilotIntent
+    let proposedShift: ProposedShift?
+    let proposedPurchase: ProposedPurchase?
+    let purchaseCheck: SpendResult?
+    let safeToSpend: SafeToSpendSummary?
+    let proposedGoal: ProposedGoal?
+    let proposedGoalTargetDate: String?
+    let proposedGoalDailyPaisa: Int?
+    let highlights: [CategorizedHighlight]
+
+    enum CodingKeys: String, CodingKey {
+        case reply
+        case intent
+        case proposedShift = "proposed_shift"
+        case proposedPurchase = "proposed_purchase"
+        case purchaseCheck = "purchase_check"
+        case safeToSpend = "safe_to_spend"
+        case proposedGoal = "proposed_goal"
+        case proposedGoalTargetDate = "proposed_goal_target_date"
+        case proposedGoalDailyPaisa = "proposed_goal_daily_paisa"
+        case highlights
+    }
+}
+
+struct PilotChatMessage: Identifiable {
+    let id = UUID()
+    let isUser: Bool
+    let text: String
+    var response: PilotChatAPIResponse? = nil
+    var actionApplied: Bool = false
+}
+
 // MARK: - API Request & Response Payloads
 
 struct HealthResponse: Codable {
@@ -369,10 +576,52 @@ struct StateResponse: Codable {
 struct OnboardRequest: Codable {
     let rawText: String
     let kycLevel: KYCLevel
+    let analyzeHistory: Bool
 
     enum CodingKeys: String, CodingKey {
         case rawText = "raw_text"
         case kycLevel = "kyc_level"
+        case analyzeHistory = "analyze_history"
+    }
+}
+
+struct AddGoalRequest: Codable {
+    let name: String
+    let targetAmountPaisa: Int
+    let targetDate: String
+    let initialDepositPaisa: Int
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case targetAmountPaisa = "target_amount_paisa"
+        case targetDate = "target_date"
+        case initialDepositPaisa = "initial_deposit_paisa"
+    }
+}
+
+struct GoalResponse: Codable {
+    let goal: GoalItem
+    let wallet: WalletState
+    let safeToSpend: SafeToSpendSummary
+
+    enum CodingKeys: String, CodingKey {
+        case goal
+        case wallet
+        case safeToSpend = "safe_to_spend"
+    }
+}
+
+struct ShiftRequest: Codable {
+    let fromEnvelope: EnvelopeName
+    let toEnvelope: EnvelopeName
+    let amountPaisa: Int
+    let reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case fromEnvelope = "from_envelope"
+        case toEnvelope = "to_envelope"
+        case amountPaisa = "amount_paisa"
+        case reason
     }
 }
 
@@ -380,11 +629,13 @@ struct OnboardResponse: Codable {
     let plan: OnboardingPlan
     let wallet: WalletState
     let safeToSpend: SafeToSpendSummary
+    let bankReservePaisa: Int?
 
     enum CodingKeys: String, CodingKey {
         case plan
         case wallet
         case safeToSpend = "safe_to_spend"
+        case bankReservePaisa = "bank_reserve_paisa"
     }
 }
 
@@ -429,12 +680,16 @@ struct SimulatePurchaseResponse: Codable {
     let safeToSpend: SafeToSpendSummary
     let realityCheck: RealityCheckResponse
     let wallet: WalletState
+    let goalDelayDays: Int?
+    let delayedGoalName: String?
 
     enum CodingKeys: String, CodingKey {
         case spendResult = "spend_result"
         case safeToSpend = "safe_to_spend"
         case realityCheck = "reality_check"
         case wallet
+        case goalDelayDays = "goal_delay_days"
+        case delayedGoalName = "delayed_goal_name"
     }
 }
 

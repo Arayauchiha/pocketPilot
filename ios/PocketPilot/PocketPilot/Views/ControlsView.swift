@@ -10,6 +10,7 @@ struct ControlsView: View {
     @State private var reloadEnvelope: EnvelopeName = .food
     @State private var busyMandateId: String?
     @State private var toast: String?
+    @State private var showRevokeConsentConfirm = false
     @FocusState private var reloadFocused: Bool
 
     @AppStorage("alerts.push") private var alertPush = true
@@ -28,36 +29,40 @@ struct ControlsView: View {
 
                     if let wallet = viewModel.wallet {
                         trustDial(wallet)
+                        dpdpConsentCard(wallet)
                         autoPayCard(wallet)
                         reloadsCard(wallet)
                         kycCard(wallet)
-                        alertsCard
                     } else {
                         ProgressView("Loading your settings…")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 48)
                     }
 
-                    developerCard(baseURL: $vm.baseURL)
+                    DisclosureGroup("Developer & Demo Tools") {
+                        developerCard(baseURL: $vm.baseURL)
+                            .padding(.top, 8)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PP.textSecondary)
+                    .ppCard(padding: 14)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(PPScreenBackground())
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                PPScreenHeader(title: "Autopilot", subtitle: "Choose how much PocketPilot does on its own")
-            }
+            .background(PP.background.ignoresSafeArea())
+            .navigationTitle("Autopilot")
             .safeAreaInset(edge: .bottom) {
                 if let toast {
                     Label(toast, systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
+                        .foregroundStyle(PP.ink)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 12)
-                        .background(PP.navy, in: Capsule())
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(PP.hairline, lineWidth: 0.5))
                         .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -114,6 +119,22 @@ struct ControlsView: View {
             }
             .id(wallet.trustMode)
             .transition(.opacity)
+
+            if wallet.trustMode != .advise && !(wallet.goals ?? []).isEmpty {
+                Button {
+                    Task {
+                        await viewModel.runAutoSweep()
+                        if viewModel.errorMessage == nil {
+                            showToast("Pilot swept spare cash to your goal")
+                        }
+                    }
+                } label: {
+                    Label("Run Pilot Goal Sweep Now", systemImage: "wand.and.stars")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(PPSecondaryButtonStyle())
+                .disabled(viewModel.isLoading)
+            }
         }
         .ppCard()
         .animation(reduceMotion ? nil : .snappy, value: wallet.trustMode)
@@ -248,6 +269,66 @@ struct ControlsView: View {
             }
             .buttonStyle(PPSecondaryButtonStyle())
             .disabled(viewModel.isLoading)
+        }
+        .ppCard()
+    }
+
+    // MARK: - DPDP Act & AA Data Consent
+
+    private func dpdpConsentCard(_ wallet: WalletState) -> some View {
+        let granted = wallet.aaConsentGranted ?? true
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                PPIconBadge(systemName: "hand.raised.shield.fill", tint: granted ? PP.success : PP.warning, size: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DPDP Act · Data Consent")
+                        .font(.headline)
+                        .foregroundStyle(PP.ink)
+                    Text(granted ? "Read-only 30-day AA feed active" : "AA transaction access revoked")
+                        .font(.caption)
+                        .foregroundStyle(PP.textSecondary)
+                }
+                Spacer()
+            }
+
+            Toggle("Allow AI to read 30-day UPI history", isOn: Binding(
+                get: { granted },
+                set: { newVal in
+                    if newVal {
+                        Task {
+                            await viewModel.setAAConsent(true)
+                            if viewModel.errorMessage == nil {
+                                showToast("DPDP consent granted")
+                            }
+                        }
+                    } else {
+                        showRevokeConsentConfirm = true
+                    }
+                }
+            ))
+            .font(.subheadline)
+            .tint(PP.success)
+            .confirmationDialog(
+                "Pause 30-day UPI analysis?",
+                isPresented: $showRevokeConsentConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Pause Access", role: .destructive) {
+                    Task {
+                        await viewModel.setAAConsent(false)
+                        if viewModel.errorMessage == nil {
+                            showToast("AA data access revoked")
+                        }
+                    }
+                }
+                Button("Keep Enabled", role: .cancel) {}
+            } message: {
+                Text("Pilot AI will stop reading your transaction history until you turn this back on.")
+            }
+
+            Text("Under India's DPDP Act, you can revoke ReBIT Account Aggregator access anytime. Core wallet math still works without it.")
+                .font(.caption2)
+                .foregroundStyle(PP.textSecondary)
         }
         .ppCard()
     }

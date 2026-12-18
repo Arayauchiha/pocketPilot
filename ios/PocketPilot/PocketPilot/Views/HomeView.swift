@@ -5,16 +5,24 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showOnboardingSheet = false
+    @State private var showGoalSheet = false
+    @State private var selectedEnvelope: EnvelopeName?
+    @State private var showOnboardingSummary = true
 
     private let spendingEnvelopes: [EnvelopeName] = [.food, .commute, .essentials, .lifestyle, .buffer]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 16) {
+                    (Text("Pocket").foregroundStyle(PP.ink) + Text("Pilot").foregroundStyle(PP.blue))
+                        .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                        .accessibilityLabel("PocketPilot")
+
                     if let wallet = viewModel.wallet, let safe = viewModel.safeToSpend {
                         heroCard(wallet: wallet, safe: safe)
-                        quickActions
+                        onboardingSummaryBanner
+                        pilotNudgePill
                         goalCard(wallet: wallet)
                         envelopesSection(wallet: wallet, safe: safe)
                         pendingTopupsSection(wallet: wallet)
@@ -30,26 +38,39 @@ struct HomeView: View {
                 .animation(reduceMotion ? nil : .snappy, value: viewModel.wallet?.walletBalancePaisa)
             }
             .background(backgroundView)
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                topBar
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
-                    .background(PP.blueSoft.ignoresSafeArea(edges: .top))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("AI Setup", systemImage: "sparkles") {
+                        showOnboardingSheet = true
+                    }
+                    .tint(PP.accent)
+                }
             }
             .refreshable {
                 await viewModel.refreshState()
             }
-            .safeAreaInset(edge: .bottom) {
-                askBar
-            }
             .sheet(isPresented: $showOnboardingSheet) {
                 AISetupSheet()
+            }
+            .sheet(isPresented: $showGoalSheet) {
+                GoalSheet()
+            }
+            .navigationDestination(for: String.self) { goalId in
+                GoalDetailView(goalId: goalId)
+            }
+            .sheet(item: $selectedEnvelope) { envName in
+                if let wallet = viewModel.wallet, let safe = viewModel.safeToSpend {
+                    envelopeDetailSheet(
+                        env: wallet.envelope(envName),
+                        dailyPacePaisa: safe.perEnvelopeDailyPaisa[envName.rawValue] ?? 0
+                    )
+                }
             }
         }
     }
 
-    // MARK: - Background & top bar
+    // MARK: - Background
 
     private var backgroundView: some View {
         ZStack(alignment: .top) {
@@ -62,30 +83,6 @@ struct HomeView: View {
             .frame(height: 360)
         }
         .ignoresSafeArea()
-    }
-
-    private var topBar: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                (Text("Pocket").foregroundStyle(PP.ink) + Text("Pilot").foregroundStyle(PP.blue))
-                    .font(.system(.title, design: .rounded, weight: .heavy))
-                    .accessibilityLabel("PocketPilot")
-                Text("Smart spending on your Paytm Wallet")
-                    .font(.footnote)
-                    .foregroundStyle(PP.textSecondary)
-            }
-
-            Spacer()
-
-            Button {
-                showOnboardingSheet = true
-            } label: {
-                PPIconBadge(systemName: "sparkles", tint: PP.accent, size: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Set up with AI")
-        }
-        .padding(.top, 8)
     }
 
     // MARK: - Hero
@@ -167,8 +164,8 @@ struct HomeView: View {
                     .offset(x: 140, y: -110)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: PP.navy.opacity(0.25), radius: 18, x: 0, y: 10)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: PP.navy.opacity(0.12), radius: 12, x: 0, y: 4)
     }
 
     private func heroStat(icon: String, title: String, value: Int, caption: String) -> some View {
@@ -189,58 +186,105 @@ struct HomeView: View {
 
     // MARK: - Quick actions
 
-    private var quickActions: some View {
-        HStack(alignment: .top, spacing: 4) {
-            quickAction(title: "Pay & Check", icon: "qrcode.viewfinder") {
-                viewModel.selectedTab = .pay
+    // MARK: - Onboarding Summary Banner
+
+    @ViewBuilder
+    private var onboardingSummaryBanner: some View {
+        if showOnboardingSummary, let plan = viewModel.lastOnboardingPlan {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("What Pilot just set up", systemImage: "sparkles")
+                        .font(.caption.bold())
+                        .foregroundStyle(PP.accent)
+                    Spacer()
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut) {
+                            showOnboardingSummary = false
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(PP.textSecondary.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text(plan.reasoningSummary)
+                    .font(.caption)
+                    .foregroundStyle(PP.ink)
+
+                if let findings = plan.patternFindings, !findings.isEmpty {
+                    ForEach(findings.prefix(2), id: \.self) { line in
+                        Label(line, systemImage: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(PP.textSecondary)
+                    }
+                }
             }
-            quickAction(title: "AI Setup", icon: "sparkles") {
-                showOnboardingSheet = true
-            }
-            quickAction(title: "AI Log", icon: "clock.arrow.circlepath") {
-                viewModel.selectedTab = .log
-            }
-            quickAction(title: "Autopilot", icon: "dial.medium") {
-                viewModel.selectedTab = .controls
-            }
+            .ppCard(padding: 14)
         }
-        .ppCard(padding: 14)
     }
 
-    private func quickAction(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                PPIconBadge(systemName: icon, tint: PP.accent, size: 50)
-                Text(title)
-                    .font(.caption.weight(.medium))
+    // MARK: - Pilot Mascot Nudge Pill
+
+    private var pilotNudgePill: some View {
+        Button {
+            viewModel.selectedTab = .pilot
+        } label: {
+            HStack(spacing: 10) {
+                Image("PilotMascot")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 32, height: 32)
+                    .clipShape(Circle())
+
+                Text(viewModel.spendPulse?.headline ?? "Ask Pilot AI about your 30-day spends")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(PP.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(PP.accent)
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(PP.accent.opacity(0.25), lineWidth: 1))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
     }
 
     // MARK: - Goal Pocket
 
     private func goalCard(wallet: WalletState) -> some View {
         let goal = wallet.envelope(.goalPocket)
+        let activeGoals = wallet.goals ?? []
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                PPIconBadge(systemName: "target", tint: PP.success, size: 44)
+                Image("GoalVaultArt")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Goal Pocket")
                         .font(.headline)
                         .foregroundStyle(PP.ink)
-                    Text("Saved for your goal")
+                    Text("Saved for your goals")
                         .font(.caption)
                         .foregroundStyle(PP.textSecondary)
                 }
                 Spacer()
-                PPChip(text: "Soft-locked", systemImage: "lock.fill", tint: PP.success)
+                Button {
+                    showGoalSheet = true
+                } label: {
+                    PPChip(text: "Add goal", systemImage: "plus", tint: PP.accent)
+                }
+                .buttonStyle(.plain)
             }
 
             Text(CurrencyFormatter.formatINR(paisa: goal.balancePaisa))
@@ -248,64 +292,185 @@ struct HomeView: View {
                 .foregroundStyle(PP.ink)
                 .contentTransition(.numericText())
 
-            Label("Never spent automatically. If you dip in, PocketPilot shows a Reality Check first.", systemImage: "info.circle")
+            if !activeGoals.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(activeGoals) { item in
+                        NavigationLink(value: item.goalId) {
+                            let pct = Int((item.progress * 100).rounded())
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(PP.ink)
+                                    Spacer()
+                                    Text("\(pct)% · \(CurrencyFormatter.formatINR(paisa: item.savedPaisa)) / \(CurrencyFormatter.formatINR(paisa: item.targetAmountPaisa))")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(item.savedPaisa >= item.targetAmountPaisa ? PP.success : PP.textSecondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(PP.textSecondary.opacity(0.6))
+                                }
+                                ProgressView(value: item.progress)
+                                    .tint(PP.success)
+                                HStack {
+                                    Label(item.targetDate, systemImage: "calendar")
+                                    Spacer()
+                                    if item.savedPaisa >= item.targetAmountPaisa {
+                                        Text("Goal reached!")
+                                            .foregroundStyle(PP.success)
+                                    } else {
+                                        Text("Save \(CurrencyFormatter.formatINR(paisa: item.dailySavingNeededPaisa))/day")
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(PP.textSecondary)
+                            }
+                            .padding(10)
+                            .background(PP.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Label("Never spent automatically. If you dip in, PocketPilot shows a Reality Check first.", systemImage: "lock.fill")
                 .font(.caption)
                 .foregroundStyle(PP.textSecondary)
         }
         .ppCard()
-        .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Envelopes
+    // MARK: - Envelopes (Compact, Apple-style tappable grouped card)
 
     private func envelopesSection(wallet: WalletState, safe: SafeToSpendSummary) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PPSectionHeader(title: "Your envelopes", trailing: "\(safe.daysRemaining) days left")
+        VStack(alignment: .leading, spacing: 10) {
+            PPSectionHeader(title: "Spending envelopes", trailing: "\(safe.daysRemaining) days left")
 
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                spacing: 12
-            ) {
-                ForEach(spendingEnvelopes) { name in
-                    envelopeTile(
+            VStack(spacing: 0) {
+                ForEach(Array(spendingEnvelopes.enumerated()), id: \.element.id) { index, name in
+                    envelopeRow(
                         env: wallet.envelope(name),
                         dailyPacePaisa: safe.perEnvelopeDailyPaisa[name.rawValue] ?? 0
                     )
+                    if index < spendingEnvelopes.count - 1 {
+                        Divider()
+                            .padding(.leading, 64)
+                    }
                 }
             }
+            .ppCard(padding: 0)
         }
     }
 
-    private func envelopeTile(env: Envelope, dailyPacePaisa: Int) -> some View {
+    private func envelopeRow(env: Envelope, dailyPacePaisa: Int) -> some View {
         let isLow = env.allocatedPaisa > 0 && env.progress < 0.2
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                PPIconBadge(systemName: env.name.symbolName, tint: env.name.tint, size: 36)
-                Spacer()
-                if isLow {
-                    PPChip(text: "Low", tint: PP.warning)
-                }
-            }
+        return Button {
+            selectedEnvelope = env.name
+        } label: {
+            HStack(spacing: 12) {
+                Image(env.name.artAssetName)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(env.name.displayName)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(PP.textSecondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(env.name.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(PP.ink)
+                        if isLow {
+                            Text("Low")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(PP.warning.opacity(0.15), in: Capsule())
+                                .foregroundStyle(PP.warning)
+                        }
+                    }
+
+                    ProgressView(value: env.progress)
+                        .tint(env.name.tint)
+
+                    Text("\(CurrencyFormatter.formatINR(paisa: dailyPacePaisa))/day left")
+                        .font(.caption2)
+                        .foregroundStyle(PP.textSecondary)
+                }
+
+                Spacer(minLength: 8)
+
                 Text(CurrencyFormatter.formatINR(paisa: env.balancePaisa))
-                    .font(.title3.bold())
+                    .font(.subheadline.bold())
                     .foregroundStyle(PP.ink)
                     .contentTransition(.numericText())
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PP.textSecondary.opacity(0.6))
             }
-
-            ProgressView(value: env.progress)
-                .tint(env.name.tint)
-
-            Text("\(CurrencyFormatter.formatINR(paisa: dailyPacePaisa)) / day")
-                .font(.caption)
-                .foregroundStyle(PP.textSecondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
         }
-        .ppCard(padding: 14)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func envelopeDetailSheet(env: Envelope, dailyPacePaisa: Int) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(env.name.artAssetName)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 48, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(CurrencyFormatter.formatINR(paisa: env.balancePaisa))
+                                .font(.title2.bold())
+                                .foregroundStyle(PP.ink)
+                            Text("of \(CurrencyFormatter.formatINR(paisa: env.allocatedPaisa)) allocated · \(CurrencyFormatter.formatINR(paisa: dailyPacePaisa))/day")
+                                .font(.caption)
+                                .foregroundStyle(PP.textSecondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    ProgressView(value: env.progress)
+                        .tint(env.name.tint)
+                }
+
+                Section("Actions") {
+                    Button {
+                        selectedEnvelope = nil
+                        viewModel.selectedTab = .pay
+                    } label: {
+                        Label("Check a payment from \(env.name.displayName)", systemImage: "qrcode.viewfinder")
+                    }
+
+                    Button {
+                        let name = env.name.displayName
+                        selectedEnvelope = nil
+                        viewModel.selectedTab = .pilot
+                        Task {
+                            await viewModel.sendChatMessage("How is my \(name) envelope looking for this month?")
+                        }
+                    } label: {
+                        Label("Ask Pilot AI about \(env.name.displayName)", systemImage: "sparkles")
+                    }
+                }
+            }
+            .navigationTitle(env.name.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { selectedEnvelope = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     // MARK: - Scheduled reloads
@@ -375,39 +540,6 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
         .ppCard(padding: 24)
         .padding(.top, 24)
-    }
-
-    // MARK: - Ask bar
-
-    private var askBar: some View {
-        Button {
-            showOnboardingSheet = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(PP.accent)
-                Text("Tell PocketPilot about your month…")
-                    .font(.subheadline)
-                    .foregroundStyle(PP.textSecondary)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: "arrow.up")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(PP.accent, in: Circle())
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(PP.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.08), radius: 12, x: 0, y: 4)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .accessibilityLabel("Set up your month with AI")
     }
 }
 

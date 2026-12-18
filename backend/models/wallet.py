@@ -58,6 +58,16 @@ class ActionLogEntry(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
+class GoalItem(BaseModel):
+    goal_id: str
+    name: str
+    target_amount_paisa: int = Field(gt=0)
+    saved_paisa: int = Field(ge=0, default=0)
+    target_date: date
+    daily_saving_needed_paisa: int = Field(ge=0)
+    created_at: datetime
+
+
 class WalletState(BaseModel):
     """Single real PPI wallet ledger with software Virtual Envelopes and Bank Vault."""
 
@@ -70,6 +80,7 @@ class WalletState(BaseModel):
     envelopes: Dict[EnvelopeName, Envelope] = Field(default_factory=dict)
     pending_topups: List[EMandateTopUp] = Field(default_factory=list)
     action_log: List[ActionLogEntry] = Field(default_factory=list)
+    goals: List[GoalItem] = Field(default_factory=list)
     month_end_date: Optional[date] = None
     # User-controlled UPI AutoPay settings (RBI e-mandate: user can cap, pause or revoke anytime)
     autopay_cap_paisa: int = Field(
@@ -78,6 +89,7 @@ class WalletState(BaseModel):
         le=UPI_AUTOPAY_MAX_TX_PAISA,
     )
     mandate_paused: bool = False
+    aa_consent_granted: bool = True
 
     @property
     def kyc_cap_paisa(self) -> int:

@@ -91,9 +91,73 @@ final class PocketPilotAPIClient {
         try await perform(path: "/state")
     }
 
-    func onboard(rawText: String, kycLevel: KYCLevel) async throws -> OnboardResponse {
-        let body = try encoder.encode(OnboardRequest(rawText: rawText, kycLevel: kycLevel))
+    func onboard(rawText: String, kycLevel: KYCLevel, analyzeHistory: Bool = true) async throws -> OnboardResponse {
+        let body = try encoder.encode(
+            OnboardRequest(rawText: rawText, kycLevel: kycLevel, analyzeHistory: analyzeHistory)
+        )
         return try await perform(path: "/onboard", method: "POST", bodyData: body)
+    }
+
+    func addGoal(
+        name: String,
+        targetAmountPaisa: Int,
+        targetDate: String,
+        initialDepositPaisa: Int = 0
+    ) async throws -> GoalResponse {
+        let body = try encoder.encode(
+            AddGoalRequest(
+                name: name,
+                targetAmountPaisa: targetAmountPaisa,
+                targetDate: targetDate,
+                initialDepositPaisa: initialDepositPaisa
+            )
+        )
+        return try await perform(path: "/goals", method: "POST", bodyData: body)
+    }
+
+    func fetchSpendPulse() async throws -> SpendPulseResponse {
+        try await perform(path: "/ai/pulse")
+    }
+
+    func shiftEnvelopes(
+        from: EnvelopeName,
+        to: EnvelopeName,
+        amountPaisa: Int,
+        reason: String = ""
+    ) async throws -> StateResponse {
+        let body = try encoder.encode(
+            ShiftRequest(fromEnvelope: from, toEnvelope: to, amountPaisa: amountPaisa, reason: reason)
+        )
+        return try await perform(path: "/shift", method: "POST", bodyData: body)
+    }
+
+    func chatWithPilot(message: String, history: [String]) async throws -> PilotChatAPIResponse {
+        let body = try encoder.encode(PilotChatRequest(message: message, history: history))
+        return try await perform(path: "/ai/chat", method: "POST", bodyData: body)
+    }
+
+    func setAAConsent(granted: Bool) async throws -> StateResponse {
+        let body = try encoder.encode(DPDPConsentRequest(granted: granted))
+        return try await perform(path: "/dpdp-consent", method: "POST", bodyData: body)
+    }
+
+    func parkCoolOff(purchaseDesc: String, amountPaisa: Int) async throws -> StateResponse {
+        let body = try encoder.encode(CoolOffRequest(purchaseDesc: purchaseDesc, amountPaisa: amountPaisa))
+        return try await perform(path: "/cool-off", method: "POST", bodyData: body)
+    }
+
+    func fundGoal(goalId: String, amountPaisa: Int, sourceEnvelope: EnvelopeName?) async throws -> GoalResponse {
+        let body = try encoder.encode(FundGoalRequest(amountPaisa: amountPaisa, sourceEnvelope: sourceEnvelope))
+        return try await perform(path: "/goals/\(goalId)/fund", method: "POST", bodyData: body)
+    }
+
+    func runAutoSweep() async throws -> StateResponse {
+        try await perform(path: "/ai/auto-sweep", method: "POST")
+    }
+
+    func transcribeAudio(base64: String, mimeType: String = "audio/mp4") async throws -> AudioTranscribeResponse {
+        let body = try encoder.encode(AudioTranscribeRequest(audioBase64: base64, mimeType: mimeType))
+        return try await perform(path: "/ai/transcribe", method: "POST", bodyData: body)
     }
 
     func fetchTransactions(limit: Int? = nil) async throws -> TransactionsResponse {

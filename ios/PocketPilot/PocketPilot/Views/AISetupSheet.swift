@@ -11,6 +11,9 @@ struct AISetupSheet: View {
 
     @State private var text = ""
     @State private var kyc: KYCLevel = .fullKYC
+    @State private var analyzeHistory: Bool = true
+    @State private var showPlanReview: Bool = false
+    @State private var speech = SpeechRecognizer()
     @FocusState private var editorFocused: Bool
 
     static let exampleMessage = "Ghar se har mahine 18k aata hai. 8k PG rent aur 700 wifi fixed hai. Metro pe roz ~80 lagta hai. Raat ko Swiggy pe zyada kharch ho jata hai. Goa trip ke liye 30 din mein 3k bachana hai."
@@ -48,11 +51,75 @@ struct AISetupSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(PP.ink)
                             Spacer()
-                            if trimmed.isEmpty {
-                                Button("Use an example") { text = Self.exampleMessage }
+                            Button {
+                                speech.toggleRecording(baseURL: viewModel.baseURL) { spoken in
+                                    text = spoken
+                                }
+                            } label: {
+                                if speech.isTranscribing {
+                                    HStack(spacing: 4) {
+                                        ProgressView().controlSize(.mini)
+                                        Text("Transcribing…")
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(PP.accent.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(PP.accent)
+                                } else {
+                                    Label(
+                                        speech.isRecording ? "Stop" : "Speak",
+                                        systemImage: speech.isRecording ? "mic.fill" : "mic"
+                                    )
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        (speech.isRecording ? PP.danger : PP.accent).opacity(0.14),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(speech.isRecording ? PP.danger : PP.accent)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(speech.isTranscribing)
+
+                            if trimmed.isEmpty && !speech.isRecording {
+                                Button("Example") { text = Self.exampleMessage }
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(PP.accent)
                             }
+                        }
+                        if speech.isRecording {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform")
+                                    .foregroundStyle(PP.danger)
+                                    .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
+                                Text("Listening… tap Stop when you're done speaking")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(PP.ink)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(PP.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        } else if speech.isTranscribing {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Transcribing Hinglish with Gemini…")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(PP.accent)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(PP.blueSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+
+                        if let speechErr = speech.errorMessage {
+                            Text(speechErr)
+                                .font(.caption2)
+                                .foregroundStyle(PP.danger)
                         }
                         ZStack(alignment: .topLeading) {
                             if text.isEmpty {
@@ -88,6 +155,19 @@ struct AISetupSheet: View {
                         .pickerStyle(.segmented)
                     }
 
+                    Toggle(isOn: $analyzeHistory) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Analyze my last 30 days of UPI history")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(PP.ink)
+                            Text("DPDP Act compliant: read-only ReBIT AA fetch, revocable anytime in Rules.")
+                                .font(.caption)
+                                .foregroundStyle(PP.textSecondary)
+                        }
+                    }
+                    .tint(PP.accent)
+                    .ppCard(padding: 14)
+
                     Label("Your message is sent to our AI only to build this plan.", systemImage: "lock.shield")
                         .font(.caption)
                         .foregroundStyle(PP.textSecondary)
@@ -103,12 +183,16 @@ struct AISetupSheet: View {
                     PPErrorBanner(message: error) { viewModel.errorMessage = nil }
                 }
                 Button {
+                    speech.stopRecording()
                     editorFocused = false
                     Task {
-                        let ok = await viewModel.submitOnboarding(rawText: trimmed, kycLevel: kyc)
+                        let ok = await viewModel.submitOnboarding(
+                            rawText: trimmed,
+                            kycLevel: kyc,
+                            analyzeHistory: analyzeHistory
+                        )
                         if ok {
-                            dismiss()
-                            onComplete()
+                            showPlanReview = true
                         }
                     }
                 } label: {
@@ -140,6 +224,66 @@ struct AISetupSheet: View {
                 }
             }
             .onAppear { viewModel.errorMessage = nil }
+            .onDisappear { speech.stopRecording() }
+            .sheet(isPresented: $showPlanReview) {
+                if let plan = viewModel.lastOnboardingPlan, let wallet = viewModel.wallet {
+                    planReviewSheet(plan: plan, wallet: wallet)
+                }
+            }
+        }
+    }
+
+    private func planReviewSheet(plan: OnboardingPlan, wallet: WalletState) -> some View {
+        NavigationStack {
+            List {
+                Section("How AI split your ₹\(plan.monthlyAllowancePaisa / 100)") {
+                    HStack {
+                        Label("Bank Vault (Bills + Emergency Reserve)", systemImage: "lock.fill")
+                            .font(.subheadline)
+                        Spacer()
+                        Text(CurrencyFormatter.formatINR(paisa: wallet.bankVaultPaisa))
+                            .font(.subheadline.bold())
+                    }
+                    if viewModel.lastBankReservePaisa > 0 {
+                        Text("Includes \(CurrencyFormatter.formatINR(paisa: viewModel.lastBankReservePaisa)) kept in your bank so your main account isn't drained to ₹0.")
+                            .font(.caption)
+                            .foregroundStyle(PP.textSecondary)
+                    }
+                    HStack {
+                        Label("Paytm Wallet (Daily Envelopes)", systemImage: "wallet.bifold.fill")
+                            .font(.subheadline)
+                        Spacer()
+                        Text(CurrencyFormatter.formatINR(paisa: wallet.walletBalancePaisa))
+                            .font(.subheadline.bold())
+                    }
+                }
+
+                if let findings = plan.patternFindings, !findings.isEmpty {
+                    Section("What Pilot spotted in your 30 days") {
+                        ForEach(findings, id: \.self) { line in
+                            Label(line, systemImage: "sparkles")
+                                .font(.footnote)
+                        }
+                    }
+                }
+
+                Section("Summary") {
+                    Text(plan.reasoningSummary)
+                        .font(.footnote)
+                        .foregroundStyle(PP.textSecondary)
+                }
+            }
+            .navigationTitle("Your AI Plan")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Activate") {
+                        showPlanReview = false
+                        dismiss()
+                        onComplete()
+                    }
+                }
+            }
         }
     }
 }

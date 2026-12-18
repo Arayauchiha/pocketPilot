@@ -6,6 +6,7 @@ struct ActionLogView: View {
 
     @State private var undoingId: String?
     @State private var toast: String?
+    @State private var pendingUndoEntry: ActionLogEntry?
 
     var body: some View {
         NavigationStack {
@@ -33,25 +34,41 @@ struct ActionLogView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
-            .background(PPScreenBackground())
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                PPScreenHeader(title: "AI Log", subtitle: "Every move PocketPilot makes, in plain English")
-            }
+            .background(PP.background.ignoresSafeArea())
+            .navigationTitle("AI Log")
             .safeAreaInset(edge: .bottom) {
                 if let toast {
                     Label(toast, systemImage: "arrow.uturn.backward.circle.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
+                        .foregroundStyle(PP.ink)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 12)
-                        .background(PP.navy, in: Capsule())
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(PP.hairline, lineWidth: 0.5))
                         .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .refreshable {
                 await viewModel.refreshState()
+            }
+            .confirmationDialog(
+                "Undo this move?",
+                isPresented: Binding(
+                    get: { pendingUndoEntry != nil },
+                    set: { if !$0 { pendingUndoEntry = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingUndoEntry
+            ) { entry in
+                Button("Undo Move", role: .destructive) {
+                    Task { await undo(entry) }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingUndoEntry = nil
+                }
+            } message: { entry in
+                Text("\(entry.description). Money will be returned exactly where it came from.")
             }
         }
     }
@@ -248,7 +265,7 @@ struct ActionLogView: View {
                     .controlSize(.small)
             } else {
                 Button {
-                    Task { await undo(entry) }
+                    pendingUndoEntry = entry
                 } label: {
                     Label("Undo", systemImage: "arrow.uturn.backward")
                         .font(.caption.weight(.semibold))
@@ -389,6 +406,21 @@ private struct EntryStyle {
             why = "This would have gone over your wallet's KYC limit, so it's kept safely in your bank instead."
             icon = "building.columns.fill"
             tint = PP.success
+        case "GOAL_CREATED":
+            title = "Added a savings goal"
+            why = detail
+            icon = "target"
+            tint = PP.success
+        case "COOL_OFF_PARKED":
+            title = "Skipped & saved"
+            why = detail
+            icon = "leaf.fill"
+            tint = PP.success
+        case "DPDP_CONSENT_UPDATED":
+            title = "Updated data consent"
+            why = detail
+            icon = "hand.raised.shield.fill"
+            tint = PP.accent
         case "REVERT":
             let undoneWhat = detail.split(separator: ":", maxSplits: 1).last
                 .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""

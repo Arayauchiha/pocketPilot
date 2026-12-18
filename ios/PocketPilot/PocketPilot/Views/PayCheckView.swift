@@ -20,6 +20,8 @@ struct PayCheckView: View {
     @State private var session: CheckSession?
     @State private var isChecking = false
     @State private var categorizing: Set<String> = []
+    @State private var searchText = ""
+    @State private var showQRScanner = false
     @FocusState private var focusedField: Field?
 
     private enum Field { case merchant, amount }
@@ -45,30 +47,131 @@ struct PayCheckView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    errorBanner
-                    payCard
-                    presetsSection
-                    recentPaymentsSection
+            List {
+                if let error = viewModel.errorMessage {
+                    Section {
+                        PPErrorBanner(message: error) { viewModel.errorMessage = nil }
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+
+                Section {
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            PPIconBadge(systemName: "qrcode.viewfinder", tint: PP.accent, size: 42)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Scan Paytm Merchant QR")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(PP.ink)
+                                Text("Instant AI Reality Check before you enter your UPI PIN")
+                                    .font(.caption)
+                                    .foregroundStyle(PP.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PP.accent)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section("Or check a payment manually") {
+                    TextField("Shop name or UPI ID", text: $merchant)
+                        .focused($focusedField, equals: .merchant)
+                        .submitLabel(.next)
+                        .onSubmit { focusedField = .amount }
+
+                    HStack {
+                        Text("₹")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(PP.textSecondary)
+                        TextField("0", text: $amountText)
+                            .keyboardType(.numberPad)
+                            .font(.title2.bold())
+                            .foregroundStyle(PP.ink)
+                            .focused($focusedField, equals: .amount)
+                    }
+
+                    Picker("Pay from", selection: $envelope) {
+                        ForEach(EnvelopeName.allCases) { name in
+                            let bal = viewModel.wallet?.envelope(name).balancePaisa ?? 0
+                            Text("\(name.displayName) (\(CurrencyFormatter.formatINR(paisa: bal)))")
+                                .tag(name)
+                        }
+                    }
+
+                    previewRow
+
+                    Button {
+                        Task { await runCheck() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isChecking {
+                                ProgressView().tint(.white)
+                            } else {
+                                Label(
+                                    amountPaisa > 0
+                                        ? "Check & pay \(CurrencyFormatter.formatINR(paisa: amountPaisa))"
+                                        : "Enter an amount",
+                                    systemImage: "checkmark.shield.fill"
+                                )
+                                .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(PP.accent)
+                    .disabled(isChecking || amountPaisa <= 0 || merchant.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                }
+
+                Section("Recent UPI & Wallet feed") {
+                    let filtered = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? viewModel.transactions
+                        : viewModel.transactions.filter {
+                            $0.merchantName.localizedCaseInsensitiveContains(searchText)
+                            || $0.narration.localizedCaseInsensitiveContains(searchText)
+                        }
+                    if filtered.isEmpty {
+                        Text("No matching transactions.")
+                            .font(.footnote)
+                            .foregroundStyle(PP.textSecondary)
+                    } else {
+                        ForEach(filtered.prefix(15)) { txn in
+                            nativeTransactionRow(txn)
+                        }
+                    }
+                }
             }
+            .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
-            .background(PPScreenBackground())
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                PPScreenHeader(title: "Pay & Check", subtitle: "See what a payment does to your month before you pay")
-            }
-            .safeAreaInset(edge: .bottom) {
-                checkButton
-            }
+            .navigationTitle("Pay & Check")
+            .searchable(text: $searchText, prompt: "Search merchants or UPI IDs")
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Scan QR", systemImage: "qrcode.viewfinder") {
+                        showQRScanner = true
+                    }
+                    .tint(PP.accent)
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { focusedField = nil }
+                }
+            }
+            .sheet(isPresented: $showQRScanner) {
+                QRScanDemoSheet { qrMerchant, qrRupees, qrEnvelope in
+                    merchant = qrMerchant
+                    amountText = String(qrRupees)
+                    envelope = qrEnvelope
+                    Task { await runCheck() }
                 }
             }
             .sheet(item: $session) { session in
@@ -78,113 +181,21 @@ struct PayCheckView: View {
                 let digits = String(newValue.filter(\.isNumber).prefix(7))
                 if digits != newValue { amountText = digits }
             }
-        }
-    }
-
-    // MARK: - Error banner
-
-    @ViewBuilder
-    private var errorBanner: some View {
-        if let error = viewModel.errorMessage {
-            PPErrorBanner(message: error) { viewModel.errorMessage = nil }
-        }
-    }
-
-    // MARK: - Pay card
-
-    private var payCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                PPIconBadge(systemName: "storefront.fill", tint: PP.accent, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Paying to")
-                        .font(.caption)
-                        .foregroundStyle(PP.textSecondary)
-                    TextField("Shop name or UPI ID", text: $merchant)
-                        .font(.headline)
-                        .foregroundStyle(PP.ink)
-                        .focused($focusedField, equals: .merchant)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = .amount }
+            .onChange(of: merchant) { _, newName in
+                let low = newName.lowercased()
+                if low.contains("zomato") || low.contains("swiggy") || low.contains("chai") || low.contains("pizza") {
+                    envelope = .food
+                } else if low.contains("metro") || low.contains("dmrc") || low.contains("uber") || low.contains("rapido") {
+                    envelope = .commute
+                } else if low.contains("wifi") || low.contains("kirana") || low.contains("apollo") || low.contains("jio") {
+                    envelope = .essentials
+                } else if low.contains("snitch") || low.contains("sneaker") || low.contains("concert") || low.contains("myntra") {
+                    envelope = .lifestyle
                 }
             }
-
-            Rectangle()
-                .fill(PP.hairline)
-                .frame(height: 1)
-
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Spacer()
-                Text("₹")
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
-                    .foregroundStyle(PP.textSecondary)
-                TextField("0", text: $amountText)
-                    .keyboardType(.numberPad)
-                    .font(.system(size: 52, weight: .bold, design: .rounded))
-                    .foregroundStyle(PP.ink)
-                    .fixedSize()
-                    .focused($focusedField, equals: .amount)
-                    .accessibilityLabel("Amount in rupees")
-                Spacer()
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { focusedField = .amount }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Pay from")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PP.ink)
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(EnvelopeName.allCases) { name in
-                                envelopeChip(name)
-                                    .id(name)
-                            }
-                        }
-                    }
-                    .scrollClipDisabled()
-                    .onAppear { proxy.scrollTo(envelope, anchor: .center) }
-                    .onChange(of: envelope) { _, newValue in
-                        withAnimation(reduceMotion ? nil : .snappy) {
-                            proxy.scrollTo(newValue, anchor: .center)
-                        }
-                    }
-                }
-            }
-
-            previewRow
         }
-        .ppCard(padding: 18)
     }
 
-    private func envelopeChip(_ name: EnvelopeName) -> some View {
-        let isSelected = envelope == name
-        let balance = viewModel.wallet?.envelope(name).balancePaisa ?? 0
-        return Button {
-            withAnimation(reduceMotion ? nil : .snappy) { envelope = name }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Label(name.displayName, systemImage: name.symbolName)
-                    .font(.subheadline.weight(.semibold))
-                Text(CurrencyFormatter.formatINR(paisa: balance))
-                    .font(.caption)
-                    .opacity(0.85)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .foregroundStyle(isSelected ? Color.white : name.tint)
-            .background(
-                isSelected ? name.tint : name.tint.opacity(0.1),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(name.displayName), \(CurrencyFormatter.formatINR(paisa: balance)) available")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    /// Quick, local preview. The authoritative answer comes from the engine on "Check".
     @ViewBuilder
     private var previewRow: some View {
         if let wallet = viewModel.wallet, amountPaisa > 0 {
@@ -194,207 +205,86 @@ struct PayCheckView: View {
                 .reduce(0) { $0 + wallet.envelope($1).balancePaisa }
 
             if envelope == .goalPocket {
-                previewLine(
-                    icon: "hand.raised.fill",
-                    tint: PP.warning,
-                    text: "This comes out of your Goal Pocket."
-                )
-            } else if amountPaisa <= balance {
-                previewLine(
-                    icon: "checkmark.circle.fill",
-                    tint: PP.success,
-                    text: "Fits in \(envelope.displayName). \(CurrencyFormatter.formatINR(paisa: balance - amountPaisa)) left after this."
-                )
-            } else if amountPaisa <= balance + backups {
-                previewLine(
-                    icon: "arrow.triangle.branch",
-                    tint: PP.warning,
-                    text: "\(CurrencyFormatter.formatINR(paisa: amountPaisa - balance)) more than \(envelope.displayName) has. Your backup envelopes would cover it."
-                )
-            } else {
-                previewLine(
-                    icon: "exclamationmark.triangle.fill",
-                    tint: PP.danger,
-                    text: "Too big for your spending envelopes. This would need your Goal Pocket."
-                )
-            }
-        }
-    }
-
-    private func previewLine(icon: String, tint: Color, text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .foregroundStyle(tint)
-            Text(text)
-                .font(.footnote)
-                .foregroundStyle(PP.ink)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: - Presets
-
-    private var presetsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PPSectionHeader(title: "Try a quick demo")
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                spacing: 12
-            ) {
-                ForEach(presets) { preset in
-                    Button {
-                        focusedField = nil
-                        withAnimation(reduceMotion ? nil : .snappy) {
-                            merchant = preset.merchant
-                            amountText = String(preset.rupees)
-                            envelope = preset.envelope
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            PPIconBadge(systemName: preset.icon, tint: preset.envelope.tint, size: 36)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(preset.id)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(PP.ink)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                Text("₹\(preset.rupees) · \(preset.envelope.displayName)")
-                                    .font(.caption)
-                                    .foregroundStyle(PP.textSecondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .ppCard(padding: 12)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    // MARK: - Recent payments
-
-    private var recentPaymentsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PPSectionHeader(title: "Recent payments", trailing: "AI sorts them into envelopes")
-
-            if viewModel.transactions.isEmpty {
-                Text("No payments loaded yet.")
-                    .font(.footnote)
-                    .foregroundStyle(PP.textSecondary)
-                    .ppCard()
-            } else {
-                VStack(spacing: 0) {
-                    let txns = Array(viewModel.transactions.prefix(10))
-                    ForEach(Array(txns.enumerated()), id: \.element.id) { index, txn in
-                        transactionRow(txn)
-                        if index < txns.count - 1 {
-                            Rectangle()
-                                .fill(PP.hairline)
-                                .frame(height: 1)
-                                .padding(.leading, 66)
-                        }
-                    }
-                }
-                .ppCard(padding: 0)
-            }
-        }
-    }
-
-    private func transactionRow(_ txn: Transaction) -> some View {
-        let isCredit = txn.type == "CREDIT"
-        return HStack(alignment: .top, spacing: 12) {
-            Text(String(txn.merchantName.prefix(1)).uppercased())
-                .font(.headline)
-                .foregroundStyle(PP.accent)
-                .frame(width: 40, height: 40)
-                .background(PP.blueSoft, in: Circle())
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(txn.merchantName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PP.ink)
-                    .lineLimit(1)
-                Text(transactionCaption(txn))
+                Label("Comes out of your Goal Pocket.", systemImage: "hand.raised.fill")
                     .font(.caption)
-                    .foregroundStyle(PP.textSecondary)
+                    .foregroundStyle(PP.warning)
+            } else if amountPaisa <= balance {
+                Label(
+                    "Fits in \(envelope.displayName) · \(CurrencyFormatter.formatINR(paisa: balance - amountPaisa)) left",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(PP.success)
+            } else if amountPaisa <= balance + backups {
+                Label(
+                    "\(CurrencyFormatter.formatINR(paisa: amountPaisa - balance)) over \(envelope.displayName) · backup covers it",
+                    systemImage: "arrow.triangle.branch"
+                )
+                .font(.caption)
+                .foregroundStyle(PP.warning)
+            } else {
+                Label("Exceeds spending envelopes · Reality Check needed", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(PP.danger)
+            }
+        }
+    }
 
-                if let cat = viewModel.categorizations[txn.txnId] {
-                    HStack(spacing: 6) {
-                        PPChip(text: cat.envelope.displayName, systemImage: cat.envelope.symbolName, tint: cat.envelope.tint)
-                        Text("\(Int(cat.confidence * 100))% sure")
-                            .font(.caption2)
-                            .foregroundStyle(PP.textSecondary)
-                    }
+    private func nativeTransactionRow(_ txn: Transaction) -> some View {
+        let isCredit = txn.type == "CREDIT"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text(String(txn.merchantName.prefix(1)).uppercased())
+                    .font(.subheadline.bold())
+                    .foregroundStyle(PP.accent)
+                    .frame(width: 36, height: 36)
+                    .background(PP.blueSoft, in: Circle())
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(txn.merchantName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PP.ink)
+                    Text("MCC \(txn.mcc) · \(txn.rail) · \(String(txn.timestamp.prefix(10)))")
+                        .font(.caption2)
+                        .foregroundStyle(PP.textSecondary)
+                }
+
+                Spacer()
+
+                Text("\(isCredit ? "+" : "")\(CurrencyFormatter.formatINR(paisa: txn.amountPaisa))")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(isCredit ? PP.success : PP.ink)
+            }
+
+            if let cat = viewModel.categorizations[txn.txnId] {
+                HStack(spacing: 6) {
+                    PPChip(text: cat.envelope.displayName, tint: cat.envelope.tint)
                     Text(cat.reason)
                         .font(.caption2)
                         .foregroundStyle(PP.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2)
                 }
-            }
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 6) {
-                Text((isCredit ? "+" : "−") + CurrencyFormatter.formatINR(paisa: txn.amountPaisa))
-                    .font(.subheadline.bold())
-                    .foregroundStyle(isCredit ? PP.success : PP.ink)
-
-                if viewModel.categorizations[txn.txnId] == nil && !isCredit {
+                .padding(.leading, 48)
+            } else if !isCredit {
+                Button {
+                    categorizing.insert(txn.txnId)
+                    Task {
+                        await viewModel.categorize(txnId: txn.txnId)
+                        categorizing.remove(txn.txnId)
+                    }
+                } label: {
                     if categorizing.contains(txn.txnId) {
-                        ProgressView()
-                            .controlSize(.small)
+                        ProgressView().controlSize(.small)
                     } else {
-                        Button {
-                            Task {
-                                categorizing.insert(txn.txnId)
-                                await viewModel.categorize(txnId: txn.txnId)
-                                categorizing.remove(txn.txnId)
-                            }
-                        } label: {
-                            Label("Sort", systemImage: "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(PP.accent)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Sort \(txn.merchantName) with AI")
+                        Label("Ask AI to categorize", systemImage: "sparkles")
+                            .font(.caption)
                     }
                 }
+                .padding(.leading, 48)
             }
         }
-        .padding(14)
-    }
-
-    private func transactionCaption(_ txn: Transaction) -> String {
-        let when = PPDate.parse(txn.timestamp)
-            .map { $0.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
-            ?? String(txn.timestamp.prefix(16))
-        return "\(when) · \(txn.mode)"
-    }
-
-    // MARK: - Check button
-
-    private var checkButton: some View {
-        Button {
-            Task { await runCheck() }
-        } label: {
-            HStack(spacing: 8) {
-                if isChecking {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: "checkmark.shield.fill")
-                }
-                Text(amountPaisa > 0 ? "Check & pay \(CurrencyFormatter.formatINR(paisa: amountPaisa))" : "Enter an amount")
-            }
-        }
-        .buttonStyle(PPPrimaryButtonStyle())
-        .disabled(isChecking || amountPaisa <= 0 || merchant.trimmingCharacters(in: .whitespaces).isEmpty)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.vertical, 2)
     }
 
     private func runCheck() async {
@@ -422,6 +312,7 @@ struct PayCheckView: View {
         }
     }
 }
+
 
 // MARK: - Reality Check sheet
 
@@ -546,21 +437,39 @@ struct RealityCheckSheet: View {
 
                 if !session.response.realityCheck.options.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
-                        PPSectionHeader(title: "Smarter options")
+                        PPSectionHeader(title: "Smarter options", trailing: "Tap to apply")
                         ForEach(session.response.realityCheck.options) { option in
-                            HStack(alignment: .top, spacing: 12) {
-                                PPIconBadge(systemName: "lightbulb.fill", tint: PP.accent, size: 34)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(option.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(PP.ink)
-                                    Text(option.actionHint)
-                                        .font(.caption)
-                                        .foregroundStyle(PP.textSecondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                Task {
+                                    isPaying = true
+                                    await viewModel.parkCoolOff(
+                                        purchaseDesc: session.merchant,
+                                        amountPaisa: session.amountPaisa
+                                    )
+                                    isPaying = false
+                                    withAnimation(.snappy) { outcome = .skipped }
                                 }
+                            } label: {
+                                HStack(alignment: .top, spacing: 12) {
+                                    PPIconBadge(systemName: "lightbulb.fill", tint: PP.accent, size: 34)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(option.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(PP.ink)
+                                        Text(option.actionHint)
+                                            .font(.caption)
+                                            .foregroundStyle(PP.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(PP.textSecondary.opacity(0.6))
+                                }
+                                .ppCard(padding: 14)
                             }
-                            .ppCard(padding: 14)
+                            .buttonStyle(.plain)
+                            .disabled(isPaying)
                         }
                     }
                 }
@@ -624,6 +533,15 @@ struct RealityCheckSheet: View {
                     label: "Safe to spend / day",
                     before: CurrencyFormatter.formatINR(paisa: safe.dailySafeToSpendPaisa),
                     after: CurrencyFormatter.formatINR(paisa: dailyAfter)
+                )
+            }
+
+            if let delayDays = session.response.goalDelayDays,
+               let goalName = session.response.delayedGoalName {
+                impactRow(
+                    label: "Impact on \(goalName)",
+                    value: "Delays goal by +\(delayDays) day\(delayDays == 1 ? "" : "s")",
+                    tint: PP.danger
                 )
             }
         }
@@ -809,4 +727,96 @@ struct RealityCheckSheet: View {
 #Preview {
     PayCheckView()
         .environment(PocketPilotViewModel())
+}
+
+// MARK: - Paytm QR Demo Scanner Sheet
+
+struct QRScanDemoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var onSelectQR: (String, Int, EnvelopeName) -> Void
+
+    private struct QRDemo: Identifiable {
+        let id: String
+        let merchant: String
+        let vpa: String
+        let rupees: Int
+        let envelope: EnvelopeName
+        let context: String
+    }
+
+    private let demos: [QRDemo] = [
+        QRDemo(id: "snitch", merchant: "Snitch Apparel", vpa: "snitch@razorpay", rupees: 2400, envelope: .lifestyle, context: "Impulse shopping · Reality Check"),
+        QRDemo(id: "kirana", merchant: "Sharma 24x7 Kirana", vpa: "sharmakirana247@paytm", rupees: 140, envelope: .lifestyle, context: "11:18 PM snacks · MCC 5411"),
+        QRDemo(id: "zomato", merchant: "Zomato", vpa: "zomato@paytm", rupees: 349, envelope: .food, context: "Late-night food · MCC 5814"),
+        QRDemo(id: "metro", merchant: "DMRC Metro Gate", vpa: "dmrc.paytm@paytm", rupees: 50, envelope: .commute, context: "Daily commute · MCC 4111"),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(PP.heroGradient)
+                        .frame(height: 190)
+
+                    VStack(spacing: 12) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 56, weight: .light))
+                            .foregroundStyle(.white)
+                        Text("Point at any Paytm Merchant QR")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Tap a demo QR below to run Pilot's live pre-pay check")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+                .padding(.horizontal, 16)
+
+                List {
+                    Section("Tap a Paytm Merchant QR") {
+                        ForEach(demos) { item in
+                            Button {
+                                dismiss()
+                                onSelectQR(item.merchant, item.rupees, item.envelope)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(item.envelope.artAssetName)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 40, height: 40)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.merchant)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(PP.ink)
+                                        Text("\(item.vpa) · \(item.context)")
+                                            .font(.caption2)
+                                            .foregroundStyle(PP.textSecondary)
+                                    }
+
+                                    Spacer()
+
+                                    Text("₹\(item.rupees)")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(PP.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+            }
+            .background(PP.background.ignoresSafeArea())
+            .navigationTitle("Scan Paytm QR")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
 }

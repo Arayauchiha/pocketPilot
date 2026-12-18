@@ -5,6 +5,7 @@ enum AppTab: Hashable {
     case pay
     case log
     case controls
+    case pilot
 }
 
 struct ContentView: View {
@@ -47,16 +48,22 @@ struct ContentView: View {
                 HomeView()
             }
 
-            Tab("Pay & Check", systemImage: "qrcode.viewfinder", value: AppTab.pay) {
+            Tab("Pay", systemImage: "qrcode.viewfinder", value: AppTab.pay) {
                 PayCheckView()
             }
 
-            Tab("AI Log", systemImage: "clock.arrow.circlepath", value: AppTab.log) {
+            Tab("Log", systemImage: "clock.arrow.circlepath", value: AppTab.log) {
                 ActionLogView()
             }
 
-            Tab("Autopilot", systemImage: "dial.medium", value: AppTab.controls) {
+            Tab("Rules", systemImage: "dial.medium", value: AppTab.controls) {
                 ControlsView()
+            }
+
+            Tab(value: AppTab.pilot, role: .search) {
+                PilotChatView()
+            } label: {
+                Label("Pilot AI", systemImage: "sparkles")
             }
         }
         .tint(PP.accent)
@@ -65,7 +72,7 @@ struct ContentView: View {
 
 private struct LaunchView: View {
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             (Text("Pocket").foregroundStyle(PP.ink) + Text("Pilot").foregroundStyle(PP.blue))
                 .font(.system(.largeTitle, design: .rounded, weight: .heavy))
             ProgressView()
@@ -79,7 +86,7 @@ private struct ConnectionErrorView: View {
     @Environment(PocketPilotViewModel.self) private var viewModel
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             PPIconBadge(systemName: "wifi.exclamationmark", tint: PP.warning, size: 64)
             Text("Can't reach PocketPilot")
                 .font(.title3.bold())
@@ -92,7 +99,7 @@ private struct ConnectionErrorView: View {
                 Task { await viewModel.loadInitialData() }
             }
             .buttonStyle(PPPrimaryButtonStyle())
-            .padding(.top, 6)
+            .padding(.top, 8)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

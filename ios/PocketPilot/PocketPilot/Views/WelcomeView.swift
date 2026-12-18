@@ -1,16 +1,13 @@
 import SwiftUI
 
-/// First screen for a new user. PocketPilot can't build envelopes or goals until the
-/// user tells us about their month, so the tabs stay hidden until setup is done.
+/// First screen for a new user. Clean, illustrated introduction before AI onboarding.
 struct WelcomeView: View {
     @Environment(PocketPilotViewModel.self) private var viewModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Called once a plan exists (AI setup finished, or demo chosen).
     var onFinished: () -> Void
 
     @State private var showSetup = false
-    @State private var glow = false
 
     var body: some View {
         ScrollView {
@@ -19,36 +16,26 @@ struct WelcomeView: View {
                 if let error = viewModel.errorMessage, !showSetup {
                     PPErrorBanner(message: error) { viewModel.errorMessage = nil }
                 }
-                promptCard
-                trustRow
+                mascotShowcase
+                highlightsCard
             }
             .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.top, 16)
             .padding(.bottom, 32)
         }
         .background(background)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // Keeps scrolled text from sliding under the status bar.
-            Color.clear
-                .frame(height: 0)
-                .background(PP.blueSoft.ignoresSafeArea(edges: .top))
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 aiButton
                 demoLink
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
-            .padding(.bottom, 4)
-            .background(.bar)
+            .padding(.bottom, 8)
+            .background(.ultraThinMaterial)
         }
         .sheet(isPresented: $showSetup) {
             AISetupSheet(onComplete: onFinished)
-        }
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { glow = true }
         }
     }
 
@@ -58,122 +45,111 @@ struct WelcomeView: View {
         ZStack(alignment: .top) {
             PP.background
             LinearGradient(colors: [PP.blueSoft, PP.background], startPoint: .top, endPoint: .bottom)
-                .frame(height: 420)
+                .frame(height: 380)
         }
         .ignoresSafeArea()
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             (Text("Pocket").foregroundStyle(PP.ink) + Text("Pilot").foregroundStyle(PP.blue))
                 .font(.system(.largeTitle, design: .rounded, weight: .heavy))
                 .accessibilityLabel("PocketPilot")
+
             Text("Your Paytm Wallet, managed by AI")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(PP.accent)
-            Text("Before we can build your plan, we need to know how your month looks.")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(PP.ink)
-                .padding(.top, 6)
+
+            Text("Speak or type in Hinglish. Pilot locks your rent, learns your 30-day habits, and protects your goals.")
+                .font(.subheadline)
+                .foregroundStyle(PP.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var promptCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Tell us, in your own words, about your money. Write it like you'd text a friend, in English or Hinglish. The more you share, the better your goals, envelopes and daily limit will be.")
-                .font(.subheadline)
-                .foregroundStyle(PP.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var mascotShowcase: some View {
+        HStack(spacing: 16) {
+            Image("FoodArt")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .offset(y: 12)
 
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(SetupTopic.all) { topic in
-                    HStack(alignment: .top, spacing: 12) {
-                        PPIconBadge(systemName: topic.icon, tint: topic.tint, size: 36)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(topic.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(PP.ink)
-                            Text(topic.detail)
-                                .font(.footnote)
-                                .foregroundStyle(PP.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
+            Image("PilotMascot")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 96, height: 96)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(PP.accent.opacity(0.3), lineWidth: 2))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Label("For example", systemImage: "quote.opening")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PP.accent)
-                Text("“\(AISetupSheet.exampleMessage)”")
-                    .font(.footnote)
-                    .italic()
+            Image("GoalVaultArt")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .offset(y: 12)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .accessibilityHidden(true)
+    }
+
+    private var highlightsCard: some View {
+        VStack(spacing: 0) {
+            featureRow(
+                asset: "EssentialsArt",
+                title: "Bills stay locked in Bank",
+                detail: "Rent, Wi-Fi, and an emergency cushion never leak into daily spending."
+            )
+            Divider().padding(.leading, 68)
+            featureRow(
+                asset: "LifestyleArt",
+                title: "Smart daily envelopes",
+                detail: "AI reads your 30-day UPI history and spots late-night impulse spends."
+            )
+            Divider().padding(.leading, 68)
+            featureRow(
+                asset: "GoalVaultArt",
+                title: "Goals protected automatically",
+                detail: "Reality Checks before big spends and 1-tap undo on every AI move."
+            )
+        }
+        .ppCard(padding: 0)
+    }
+
+    private func featureRow(asset: String, title: String, detail: String) -> some View {
+        HStack(spacing: 12) {
+            Image(asset)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(PP.ink)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(PP.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(PP.blueSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Spacer(minLength: 0)
         }
-        .ppCard()
+        .padding(16)
+        .accessibilityElement(children: .combine)
     }
 
     private var aiButton: some View {
         Button {
             showSetup = true
         } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "sparkles")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(PP.accent)
-                    .frame(width: 52, height: 52)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .scaleEffect(glow ? 1.06 : 1)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Tell PocketPilot about your month")
-                        .font(.headline)
-                    Text("Takes about a minute")
-                        .font(.caption)
-                        .opacity(0.8)
-                }
-                .foregroundStyle(.white)
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.right")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-            }
-            .padding(12)
-            .padding(.trailing, 6)
-            .background(PP.heroGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: PP.navy.opacity(glow ? 0.35 : 0.2), radius: glow ? 16 : 10, x: 0, y: 6)
+            Label("Tell Pilot about your month", systemImage: "mic.fill")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Set up with AI. Tell PocketPilot about your month.")
-    }
-
-    private var trustRow: some View {
-        HStack(alignment: .top, spacing: 10) {
-            trustItem(icon: "building.columns.fill", text: "Rent & bills stay in your bank")
-            trustItem(icon: "function", text: "AI reads, the engine does the maths")
-            trustItem(icon: "arrow.uturn.backward.circle.fill", text: "Every AI move can be undone")
-        }
-    }
-
-    private func trustItem(icon: String, text: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(PP.accent)
-            Text(text)
-                .font(.caption2)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(PP.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(PPPrimaryButtonStyle())
+        .accessibilityLabel("Set up with Pilot AI")
     }
 
     private var demoLink: some View {

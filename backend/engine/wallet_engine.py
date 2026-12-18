@@ -20,6 +20,7 @@ from backend.models.wallet import (
     ActionLogEntry,
     EMandateTopUp,
     Envelope,
+    GoalItem,
     SafeToSpendSummary,
     SpendResult,
     WalletState,
@@ -76,6 +77,14 @@ def _new_id(prefix: str) -> str:
 
 def _clone_state(state: WalletState) -> WalletState:
     return state.model_copy(deep=True)
+
+
+def _fmt_inr(paisa: int) -> str:
+    rupees, rem = divmod(abs(paisa), 100)
+    sign = "-" if paisa < 0 else ""
+    if rem == 0:
+        return f"{sign}₹{rupees:,}"
+    return f"{sign}₹{rupees:,}.{rem:02d}"
 
 
 def create_wallet(
@@ -178,11 +187,11 @@ def allocate_onboarding_envelopes(
             action_type=ActionType.ONBOARDING_ALLOCATION,
             trust_mode=next_state.trust_mode,
             description=(
-                f"Allocated {total_requested} paisa from Bank Vault to envelopes"
-                + (f" ({overflow_paisa} paisa routed to BANK_VAULT_OVERFLOW)" if overflow_paisa else "")
+                f"Allocated {_fmt_inr(total_requested)} from Bank Vault to envelopes"
+                + (f" ({_fmt_inr(overflow_paisa)} routed to Bank Vault Overflow)" if overflow_paisa else "")
             ),
             deltas_paisa=deltas,
-            reversible=True,
+            reversible=False,
         )
     )
     return WalletState.model_validate(next_state.model_dump())
@@ -230,9 +239,9 @@ def spend_from_envelope(
                 timestamp=ts,
                 action_type=ActionType.SPEND,
                 trust_mode=next_state.trust_mode,
-                description=description or f"Spend {amount_paisa} paisa from {target_envelope.value}",
+                description=description or f"Spend {_fmt_inr(amount_paisa)} from {target_envelope.value}",
                 deltas_paisa={target_envelope.value: -amount_paisa},
-                reversible=True,
+                reversible=False,
             )
         )
         validated = WalletState.model_validate(next_state.model_dump())
@@ -289,8 +298,8 @@ def spend_from_envelope(
                 action_type=ActionType.SPILLOVER_TRANSFER,
                 trust_mode=next_state.trust_mode,
                 description=(
-                    f"Auto-spillover {shortfall} paisa to {target_envelope.value} from "
-                    + ", ".join(f"{k.value} ({v})" for k, v in spillover_plan.items())
+                    f"Auto-spillover {_fmt_inr(shortfall)} to {target_envelope.value} from "
+                    + ", ".join(f"{k.value} ({_fmt_inr(v)})" for k, v in spillover_plan.items())
                 ),
                 deltas_paisa=spillover_deltas,
                 reversible=True,
@@ -308,9 +317,9 @@ def spend_from_envelope(
                 timestamp=ts,
                 action_type=ActionType.SPEND,
                 trust_mode=next_state.trust_mode,
-                description=description or f"Spend {amount_paisa} paisa from {target_envelope.value}",
+                description=description or f"Spend {_fmt_inr(amount_paisa)} from {target_envelope.value}",
                 deltas_paisa={target_envelope.value: -amount_paisa},
-                reversible=True,
+                reversible=False,
             )
         )
 
@@ -382,10 +391,10 @@ def spend_from_envelope(
             trust_mode=next_state.trust_mode,
             description=(
                 description
-                or f"Reality Check override spend {amount_paisa} paisa (pulled {remaining_shortfall} from GOAL_POCKET)"
+                or f"Reality Check override spend {_fmt_inr(amount_paisa)} (pulled {_fmt_inr(remaining_shortfall)} from GOAL_POCKET)"
             ),
             deltas_paisa=override_deltas,
-            reversible=True,
+            reversible=False,
         )
     )
     validated = WalletState.model_validate(next_state.model_dump())
@@ -430,7 +439,7 @@ def shift_between_envelopes(
         timestamp=ts,
         action_type=ActionType.INTERNAL_SHIFT,
         trust_mode=next_state.trust_mode,
-        description=reason or f"Shifted {amount_paisa} paisa from {from_envelope.value} to {to_envelope.value}",
+        description=reason or f"Shifted {_fmt_inr(amount_paisa)} from {from_envelope.value} to {to_envelope.value}",
         deltas_paisa={from_envelope.value: -amount_paisa, to_envelope.value: amount_paisa},
         reversible=True,
     )
@@ -476,7 +485,7 @@ def route_to_goal_overflow(
         timestamp=ts,
         action_type=ActionType.GOAL_OVERFLOW_ROUTED,
         trust_mode=next_state.trust_mode,
-        description=reason or f"Routed {amount_paisa} paisa to BANK_VAULT_OVERFLOW",
+        description=reason or f"Routed {_fmt_inr(amount_paisa)} to Bank Vault Overflow",
         deltas_paisa=deltas,
         reversible=True,
     )
@@ -591,7 +600,7 @@ def execute_emandate_topup(
             timestamp=ts,
             action_type=ActionType.TOPUP_EXECUTED,
             trust_mode=next_state.trust_mode,
-            description=f"Executed e-mandate {mandate_id}: +{mandate.amount_paisa} paisa to {mandate.target_envelope.value}",
+            description=f"Executed e-mandate {mandate_id}: +{_fmt_inr(mandate.amount_paisa)} to {mandate.target_envelope.value}",
             deltas_paisa={
                 BANK_VAULT_KEY: -mandate.amount_paisa,
                 mandate.target_envelope.value: mandate.amount_paisa,
@@ -720,6 +729,21 @@ def revert_action(
         raise KYCCapExceededError("Reverting action would exceed PPI KYC cap")
 
     next_state.wallet_balance_paisa += wallet_delta
+
+    # If this action funded a specific GoalItem, roll back its saved_paisa too
+    goal_id = target.metadata.get("goal_id")
+    if goal_id:
+        goal_obj = next((g for g in next_state.goals if g.goal_id == goal_id), None)
+        if goal_obj is not None:
+            funded_delta = target.deltas_paisa.get(EnvelopeName.GOAL_POCKET.value, 0) + target.deltas_paisa.get(
+                BANK_VAULT_OVERFLOW_KEY, 0
+            )
+            if funded_delta > 0:
+                goal_obj.saved_paisa = max(0, goal_obj.saved_paisa - funded_delta)
+                days_until = max(1, (goal_obj.target_date - ts.date()).days)
+                remaining = max(0, goal_obj.target_amount_paisa - goal_obj.saved_paisa)
+                goal_obj.daily_saving_needed_paisa = remaining // days_until
+
     target.reverted = True
     target.reverted_at = ts
 
@@ -769,3 +793,211 @@ def calculate_safe_to_spend(
         daily_safe_to_spend_paisa=total_spendable // days_remaining,
         per_envelope_daily_paisa=per_envelope_daily,
     )
+
+
+def add_goal(
+    state: WalletState,
+    name: str,
+    target_amount_paisa: int,
+    target_date: date,
+    initial_deposit_paisa: int = 0,
+    now: Optional[datetime] = None,
+) -> Tuple[WalletState, GoalItem]:
+    """
+    Create a savings goal with a calendar target date and deterministic daily saving target.
+    Optional initial_deposit_paisa moves from Bank Vault into GOAL_POCKET (or BANK_VAULT_OVERFLOW
+    if exceeding the PPI KYC cap).
+    """
+    ts = _utcnow(now)
+    if target_amount_paisa <= 0:
+        raise WalletEngineError("Goal target amount must be positive")
+    if initial_deposit_paisa < 0:
+        raise WalletEngineError("Initial deposit cannot be negative")
+
+    next_state = _clone_state(state)
+    deltas: Dict[str, int] = {}
+
+    if initial_deposit_paisa > 0:
+        if next_state.bank_vault_paisa < initial_deposit_paisa:
+            raise InsufficientBankVaultError(
+                f"Bank Vault has {next_state.bank_vault_paisa} paisa, needs {initial_deposit_paisa} paisa"
+            )
+        next_state.bank_vault_paisa -= initial_deposit_paisa
+        deltas[BANK_VAULT_KEY] = -initial_deposit_paisa
+
+        headroom = next_state.remaining_kyc_headroom_paisa
+        wallet_part = min(initial_deposit_paisa, headroom)
+        overflow_part = initial_deposit_paisa - wallet_part
+
+        if wallet_part > 0:
+            next_state.envelopes[EnvelopeName.GOAL_POCKET].balance_paisa += wallet_part
+            next_state.envelopes[EnvelopeName.GOAL_POCKET].allocated_paisa += wallet_part
+            next_state.wallet_balance_paisa += wallet_part
+            deltas[EnvelopeName.GOAL_POCKET.value] = wallet_part
+        if overflow_part > 0:
+            next_state.bank_vault_overflow_paisa += overflow_part
+            deltas[BANK_VAULT_OVERFLOW_KEY] = overflow_part
+
+    days_until = max(1, (target_date - ts.date()).days)
+    remaining = max(0, target_amount_paisa - initial_deposit_paisa)
+    daily_needed = remaining // days_until
+
+    goal = GoalItem(
+        goal_id=_new_id("goal"),
+        name=name.strip(),
+        target_amount_paisa=target_amount_paisa,
+        saved_paisa=initial_deposit_paisa,
+        target_date=target_date,
+        daily_saving_needed_paisa=daily_needed,
+        created_at=ts,
+    )
+    next_state.goals.append(goal)
+    next_state.action_log.append(
+        ActionLogEntry(
+            action_id=_new_id("act"),
+            timestamp=ts,
+            action_type=ActionType.GOAL_CREATED,
+            trust_mode=next_state.trust_mode,
+            description=(
+                f"Created goal '{goal.name}' (target {_fmt_inr(target_amount_paisa)} by "
+                f"{target_date.isoformat()}, {_fmt_inr(daily_needed)}/day)"
+            ),
+            deltas_paisa=deltas,
+            reversible=bool(deltas),
+            metadata={"goal_id": goal.goal_id},
+        )
+    )
+    return WalletState.model_validate(next_state.model_dump()), goal
+
+
+def set_aa_consent(
+    state: WalletState,
+    granted: bool,
+    now: Optional[datetime] = None,
+) -> WalletState:
+    """Update DPDP Act ReBIT Account Aggregator data access consent."""
+    ts = _utcnow(now)
+    next_state = _clone_state(state)
+    next_state.aa_consent_granted = granted
+    next_state.action_log.append(
+        ActionLogEntry(
+            action_id=_new_id("act"),
+            timestamp=ts,
+            action_type=ActionType.DPDP_CONSENT_UPDATED,
+            trust_mode=next_state.trust_mode,
+            description=(
+                "Granted DPDP read-only AA transaction consent"
+                if granted
+                else "Revoked DPDP AA transaction consent (AI feed access paused)"
+            ),
+            deltas_paisa={},
+            reversible=False,
+        )
+    )
+    return WalletState.model_validate(next_state.model_dump())
+
+
+def park_cool_off(
+    state: WalletState,
+    purchase_desc: str,
+    amount_paisa: int,
+    now: Optional[datetime] = None,
+) -> Tuple[WalletState, ActionLogEntry]:
+    """Log a 48-hour impulse cool-off decision without touching any balances."""
+    ts = _utcnow(now)
+    if amount_paisa <= 0:
+        raise WalletEngineError("Cool-off amount must be positive")
+    next_state = _clone_state(state)
+    entry = ActionLogEntry(
+        action_id=_new_id("act"),
+        timestamp=ts,
+        action_type=ActionType.COOL_OFF_PARKED,
+        trust_mode=next_state.trust_mode,
+        description=f"Skipped '{purchase_desc}' · kept ₹{amount_paisa // 100:,} in wallet",
+        deltas_paisa={},
+        reversible=False,
+    )
+    next_state.action_log.append(entry)
+    return WalletState.model_validate(next_state.model_dump()), entry
+
+
+def fund_goal(
+    state: WalletState,
+    goal_id: str,
+    amount_paisa: int,
+    source_envelope: Optional[EnvelopeName] = None,
+    now: Optional[datetime] = None,
+) -> Tuple[WalletState, GoalItem]:
+    """
+    Fund a specific GoalItem from a spending envelope (instant internal shift to GOAL_POCKET)
+    or from Bank Vault (routing overflow above KYC cap to BANK_VAULT_OVERFLOW).
+    """
+    ts = _utcnow(now)
+    if amount_paisa <= 0:
+        raise WalletEngineError("Contribution amount must be positive")
+    if source_envelope == EnvelopeName.GOAL_POCKET:
+        raise WalletEngineError("Source cannot be GOAL_POCKET")
+
+    next_state = _clone_state(state)
+    goal = next((g for g in next_state.goals if g.goal_id == goal_id), None)
+    if goal is None:
+        raise WalletEngineError(f"Goal '{goal_id}' not found")
+
+    remaining_needed = goal.target_amount_paisa - goal.saved_paisa
+    if remaining_needed <= 0:
+        raise WalletEngineError(f"Goal '{goal.name}' is already 100% funded")
+    if amount_paisa > remaining_needed:
+        raise WalletEngineError(
+            f"Amount exceeds remaining goal target (only ₹{remaining_needed // 100:,} left to reach '{goal.name}')"
+        )
+
+    deltas: Dict[str, int] = {}
+    if source_envelope is not None:
+        avail = next_state.envelopes[source_envelope].balance_paisa
+        if avail < amount_paisa:
+            raise InsufficientEnvelopeBalanceError(
+                f"{source_envelope.value} has {avail} paisa, cannot contribute {amount_paisa} paisa"
+            )
+        next_state.envelopes[source_envelope].balance_paisa -= amount_paisa
+        next_state.envelopes[EnvelopeName.GOAL_POCKET].balance_paisa += amount_paisa
+        deltas = {source_envelope.value: -amount_paisa, EnvelopeName.GOAL_POCKET.value: amount_paisa}
+        action_type = ActionType.INTERNAL_SHIFT
+        desc = f"Funded '{goal.name}' with ₹{amount_paisa // 100:,} from {source_envelope.value}"
+    else:
+        if next_state.bank_vault_paisa < amount_paisa:
+            raise InsufficientBankVaultError(
+                f"Bank Vault has {next_state.bank_vault_paisa} paisa, needs {amount_paisa} paisa"
+            )
+        next_state.bank_vault_paisa -= amount_paisa
+        deltas[BANK_VAULT_KEY] = -amount_paisa
+        headroom = next_state.remaining_kyc_headroom_paisa
+        wallet_part = min(amount_paisa, headroom)
+        overflow_part = amount_paisa - wallet_part
+        if wallet_part > 0:
+            next_state.envelopes[EnvelopeName.GOAL_POCKET].balance_paisa += wallet_part
+            next_state.wallet_balance_paisa += wallet_part
+            deltas[EnvelopeName.GOAL_POCKET.value] = wallet_part
+        if overflow_part > 0:
+            next_state.bank_vault_overflow_paisa += overflow_part
+            deltas[BANK_VAULT_OVERFLOW_KEY] = overflow_part
+        action_type = ActionType.GOAL_OVERFLOW_ROUTED if overflow_part > 0 else ActionType.TOPUP_EXECUTED
+        desc = f"Funded '{goal.name}' with ₹{amount_paisa // 100:,} from Bank Vault"
+
+    goal.saved_paisa += amount_paisa
+    days_until = max(1, (goal.target_date - ts.date()).days)
+    remaining = max(0, goal.target_amount_paisa - goal.saved_paisa)
+    goal.daily_saving_needed_paisa = remaining // days_until
+
+    next_state.action_log.append(
+        ActionLogEntry(
+            action_id=_new_id("act"),
+            timestamp=ts,
+            action_type=action_type,
+            trust_mode=next_state.trust_mode,
+            description=desc,
+            deltas_paisa=deltas,
+            reversible=(source_envelope is not None),
+            metadata={"goal_id": goal_id},
+        )
+    )
+    return WalletState.model_validate(next_state.model_dump()), goal
