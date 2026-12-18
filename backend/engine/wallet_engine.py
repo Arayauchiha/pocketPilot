@@ -16,6 +16,7 @@ from backend.models.enums import (
 from backend.models.wallet import (
     PRE_DEBIT_NOTICE_HOURS,
     UPI_AUTOPAY_MAX_TX_PAISA,
+    UPI_AUTOPAY_MIN_CAP_PAISA,
     ActionLogEntry,
     EMandateTopUp,
     Envelope,
@@ -498,11 +499,18 @@ def schedule_emandate_topup(
     - Respects PPI KYC cap including already-pending topups
     """
     ts = _utcnow(now)
+    if state.mandate_paused:
+        raise EMandateComplianceError("UPI AutoPay is paused. Resume it to schedule wallet reloads.")
     if not one_time_pin_verified:
         raise EMandateComplianceError("One-time PIN verification is required for UPI Autopay e-mandate")
     if amount_paisa <= 0 or amount_paisa > UPI_AUTOPAY_MAX_TX_PAISA:
         raise EMandateComplianceError(
             f"UPI Autopay amount must be between 1 and {UPI_AUTOPAY_MAX_TX_PAISA} paisa (₹15,000/tx)"
+        )
+    if amount_paisa > state.autopay_cap_paisa:
+        raise EMandateComplianceError(
+            f"Reload of ₹{amount_paisa // 100:,} is above your per-reload limit of "
+            f"₹{state.autopay_cap_paisa // 100:,}"
         )
 
     pending_sum = sum(
@@ -558,6 +566,8 @@ def execute_emandate_topup(
         raise WalletEngineError(f"E-mandate {mandate_id} not found")
     if mandate.status not in (EMandateStatus.PENDING_NOTICE, EMandateStatus.EXECUTABLE):
         raise EMandateComplianceError(f"E-mandate {mandate_id} is {mandate.status.value}, cannot execute")
+    if next_state.mandate_paused:
+        raise EMandateComplianceError("UPI AutoPay is paused; scheduled reloads will not be debited")
     if ts < mandate.scheduled_debit_at:
         raise EMandateNoticeWindowError(
             f"24h pre-debit notice window not elapsed until {mandate.scheduled_debit_at.isoformat()}"
@@ -591,6 +601,77 @@ def execute_emandate_topup(
         )
     )
     return WalletState.model_validate(next_state.model_dump()), mandate
+
+
+def skip_emandate_topup(
+    state: WalletState,
+    mandate_id: str,
+    now: Optional[datetime] = None,
+) -> Tuple[WalletState, EMandateTopUp]:
+    """User opts out of one scheduled reload (the Skip action on the 24h pre-debit notice)."""
+    ts = _utcnow(now)
+    next_state = _clone_state(state)
+
+    mandate = next((m for m in next_state.pending_topups if m.mandate_id == mandate_id), None)
+    if mandate is None:
+        raise WalletEngineError(f"E-mandate {mandate_id} not found")
+    if mandate.status not in (EMandateStatus.PENDING_NOTICE, EMandateStatus.EXECUTABLE):
+        raise EMandateComplianceError(f"E-mandate {mandate_id} is {mandate.status.value}, cannot skip")
+
+    mandate.status = EMandateStatus.CANCELLED
+    next_state.action_log.append(
+        ActionLogEntry(
+            action_id=_new_id("act"),
+            timestamp=ts,
+            action_type=ActionType.TOPUP_SKIPPED,
+            trust_mode=next_state.trust_mode,
+            description=(
+                f"Skipped ₹{mandate.amount_paisa / 100:.2f} reload to {mandate.target_envelope.value}; "
+                "no bank debit"
+            ),
+            deltas_paisa={},
+            reversible=False,
+            metadata={"mandate_id": mandate_id},
+        )
+    )
+    return WalletState.model_validate(next_state.model_dump()), mandate
+
+
+def update_mandate_settings(
+    state: WalletState,
+    autopay_cap_paisa: Optional[int] = None,
+    paused: Optional[bool] = None,
+    now: Optional[datetime] = None,
+) -> WalletState:
+    """Change the per-reload AutoPay limit and/or pause state. Logged, not reversible (user setting)."""
+    ts = _utcnow(now)
+    next_state = _clone_state(state)
+    changes: List[str] = []
+
+    if autopay_cap_paisa is not None and not (
+        UPI_AUTOPAY_MIN_CAP_PAISA <= autopay_cap_paisa <= UPI_AUTOPAY_MAX_TX_PAISA
+    ):
+        raise EMandateComplianceError("Per-reload limit must be between ₹500 and ₹15,000")
+    if autopay_cap_paisa is not None and autopay_cap_paisa != next_state.autopay_cap_paisa:
+        next_state.autopay_cap_paisa = autopay_cap_paisa
+        changes.append(f"per-reload limit set to ₹{autopay_cap_paisa // 100:,}")
+    if paused is not None and paused != next_state.mandate_paused:
+        next_state.mandate_paused = paused
+        changes.append("AutoPay paused" if paused else "AutoPay resumed")
+
+    if changes:
+        next_state.action_log.append(
+            ActionLogEntry(
+                action_id=_new_id("act"),
+                timestamp=ts,
+                action_type=ActionType.MANDATE_SETTINGS_CHANGED,
+                trust_mode=next_state.trust_mode,
+                description=(lambda t: t[:1].upper() + t[1:])("; ".join(changes)),
+                deltas_paisa={},
+                reversible=False,
+            )
+        )
+    return WalletState.model_validate(next_state.model_dump())
 
 
 def revert_action(

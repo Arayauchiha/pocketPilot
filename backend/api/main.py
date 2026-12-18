@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -10,10 +11,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.ai import copilot
+from backend.ai.offline_stub import parse_onboarding_offline  # TEMP(no-gemini)
 from backend.ai.copilot import (
     CategorizationResult,
     MissingGeminiAPIKeyError,
     OnboardingPlan,
+    RealityCheckOption,
     RealityCheckResponse,
 )
 from backend.engine.wallet_engine import (
@@ -24,7 +27,9 @@ from backend.engine.wallet_engine import (
     execute_emandate_topup,
     revert_action,
     schedule_emandate_topup,
+    skip_emandate_topup,
     spend_from_envelope,
+    update_mandate_settings,
 )
 from backend.models import (
     ActionLogEntry,
@@ -66,6 +71,20 @@ def build_default_student_wallet() -> WalletState:
     )
 
 
+def build_new_user_wallet() -> WalletState:
+    """A brand-new user: no money loaded, no envelopes funded, nothing in the log.
+    The iOS app shows its welcome screen until /onboard has run."""
+    today = date.today()
+    month_end = date(today.year, today.month, 28 if today.month == 2 else 30)
+    return create_wallet(
+        user_id="new_user",
+        kyc_level=KYCLevel.FULL_KYC,
+        trust_mode=TrustMode.COPILOT,
+        bank_vault_paisa=0,
+        month_end_date=month_end,
+    )
+
+
 def _compute_deterministic_allocations(plan: OnboardingPlan) -> Dict[EnvelopeName, int]:
     fixed_total = sum(b.amount_paisa for b in plan.fixed_bills)
     available = max(0, plan.monthly_allowance_paisa - fixed_total)
@@ -86,6 +105,62 @@ def _compute_deterministic_allocations(plan: OnboardingPlan) -> Dict[EnvelopeNam
         EnvelopeName.BUFFER: buffer,
         EnvelopeName.GOAL_POCKET: goal,
     }
+
+
+def _inr(paisa: int) -> str:
+    return f"₹{paisa // 100:,}"
+
+
+def _fallback_reality_check(
+    spend_res: SpendResult, safe_summary: SafeToSpendSummary
+) -> RealityCheckResponse:
+    """Template Reality Check used when Gemini is unavailable (no LLM, no new maths)."""
+    amount = _inr(spend_res.amount_paisa)
+    envelope = spend_res.target_envelope.value.replace("_", " ").title()
+    daily = _inr(safe_summary.daily_safe_to_spend_paisa)
+    backups = " and ".join(
+        name.value.title()
+        for name in (EnvelopeName.BUFFER, EnvelopeName.LIFESTYLE)
+        if name != spend_res.target_envelope
+    )
+
+    if spend_res.status == SpendStatus.REQUIRES_REALITY_CHECK:
+        if spend_res.target_envelope == EnvelopeName.GOAL_POCKET:
+            message = (
+                f"This {amount} spend would come straight out of your Goal Pocket. "
+                f"You have {daily}/day to spend safely from your other envelopes."
+            )
+        else:
+            message = (
+                f"This {amount} spend is {_inr(spend_res.shortfall_paisa)} more than your {envelope} "
+                f"envelope plus {backups} can cover. Paying now would dip into your Goal Pocket."
+            )
+    elif spend_res.status == SpendStatus.COMPLETED_WITH_SPILLOVER:
+        message = (
+            f"Your {envelope} envelope can't cover all {amount}, so the rest comes from {backups}. "
+            f"You have {daily}/day to spend safely right now."
+        )
+    elif spend_res.status == SpendStatus.COMPLETED:
+        message = (
+            f"{amount} fits inside your {envelope} envelope. "
+            f"You have {daily}/day to spend safely right now."
+        )
+    else:
+        message = "Your wallet doesn't have enough for this, even counting the Goal Pocket."
+
+    return RealityCheckResponse(
+        message=message,
+        options=[
+            RealityCheckOption(
+                title="Wait 48 hours",
+                action_hint="Sleep on it. If you still want it in two days, it's probably worth it.",
+            ),
+            RealityCheckOption(
+                title="Find a cheaper option",
+                action_hint="Look for a sale, a smaller size, or split it with a friend.",
+            ),
+        ],
+    )
 
 
 def _load_sample_transactions() -> Dict[str, Any]:
@@ -152,6 +227,11 @@ class ExecuteEMandateRequest(BaseModel):
     simulate_hours_elapsed: int = Field(default=0, ge=0)
 
 
+class MandateSettingsRequest(BaseModel):
+    autopay_cap_paisa: Optional[int] = None
+    paused: Optional[bool] = None
+
+
 class EMandateResponse(BaseModel):
     mandate: EMandateTopUp
     wallet: WalletState
@@ -173,7 +253,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-_wallet_state: WalletState = build_default_student_wallet()
+# TEMP(new-user-testing): the server starts as a brand-new user so the welcome flow can be
+# tested. Set POCKETPILOT_START_STATE=demo to start with the demo student instead.
+_START_STATE = os.getenv("POCKETPILOT_START_STATE", "new").strip().lower()
+_wallet_state: WalletState = (
+    build_default_student_wallet() if _START_STATE == "demo" else build_new_user_wallet()
+)
 
 
 def reset_wallet_state() -> WalletState:
@@ -203,8 +288,13 @@ def onboard(req: OnboardRequest) -> OnboardResponse:
     global _wallet_state
     try:
         plan = copilot.parse_onboarding_prompt(req.raw_text)
-    except MissingGeminiAPIKeyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MissingGeminiAPIKeyError:
+        # TEMP(no-gemini): fall back to a keyword reader so onboarding can be tested without a key.
+        # Remove this branch (restore the 503) and backend/ai/offline_stub.py once Gemini is set up.
+        try:
+            plan = parse_onboarding_offline(req.raw_text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     allocations = _compute_deterministic_allocations(plan)
     fresh = create_wallet(
@@ -278,8 +368,10 @@ def simulate_purchase(req: SimulatePurchaseRequest) -> SimulatePurchaseResponse:
         reality_check = copilot.generate_reality_check(
             req.purchase_desc, spend_res, safe_summary
         )
-    except MissingGeminiAPIKeyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MissingGeminiAPIKeyError:
+        # No Gemini key configured: fall back to a plain template built only
+        # from the engine's deterministic numbers, so the demo still works.
+        reality_check = _fallback_reality_check(spend_res, safe_summary)
 
     if req.commit and spend_res.status in (
         SpendStatus.COMPLETED,
@@ -359,3 +451,54 @@ def execute_emandate(
 
     _wallet_state = updated
     return EMandateResponse(mandate=mandate, wallet=_wallet_state)
+
+
+@app.post("/emandate/{mandate_id}/skip", response_model=EMandateResponse)
+def skip_emandate(mandate_id: str) -> EMandateResponse:
+    global _wallet_state
+    try:
+        updated, mandate = skip_emandate_topup(_wallet_state, mandate_id)
+    except WalletEngineError as exc:
+        status = 404 if "not found" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+    _wallet_state = updated
+    return EMandateResponse(mandate=mandate, wallet=_wallet_state)
+
+
+@app.post("/mandate-settings", response_model=StateResponse)
+def mandate_settings(req: MandateSettingsRequest) -> StateResponse:
+    global _wallet_state
+    try:
+        _wallet_state = update_mandate_settings(
+            _wallet_state,
+            autopay_cap_paisa=req.autopay_cap_paisa,
+            paused=req.paused,
+        )
+    except WalletEngineError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return StateResponse(
+        wallet=_wallet_state,
+        safe_to_spend=calculate_safe_to_spend(_wallet_state),
+    )
+
+
+# --- TEMP(new-user-testing): developer endpoints to switch between test states. ---
+# Used by the app's "Explore a demo student account" link and the "Start over as a new user"
+# button in Autopilot. Remove (or put behind auth) before any real deployment.
+
+
+@app.post("/dev/load-demo", response_model=StateResponse)
+def dev_load_demo() -> StateResponse:
+    global _wallet_state
+    _wallet_state = build_default_student_wallet()
+    return StateResponse(wallet=_wallet_state, safe_to_spend=calculate_safe_to_spend(_wallet_state))
+
+
+@app.post("/dev/reset-new-user", response_model=StateResponse)
+def dev_reset_new_user() -> StateResponse:
+    global _wallet_state
+    _wallet_state = build_new_user_wallet()
+    return StateResponse(wallet=_wallet_state, safe_to_spend=calculate_safe_to_spend(_wallet_state))
+

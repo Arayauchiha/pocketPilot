@@ -153,4 +153,22 @@ final class PocketPilotAPIClient {
         let body = try encoder.encode(ExecuteEMandateRequest(simulateHoursElapsed: simulateHoursElapsed))
         return try await perform(path: "/emandate/\(mandateId)/execute", method: "POST", bodyData: body)
     }
+
+    func skipEMandate(mandateId: String) async throws -> EMandateResponse {
+        try await perform(path: "/emandate/\(mandateId)/skip", method: "POST")
+    }
+
+    func updateMandateSettings(capPaisa: Int? = nil, paused: Bool? = nil) async throws -> StateResponse {
+        let body = try encoder.encode(MandateSettingsRequest(autopayCapPaisa: capPaisa, paused: paused))
+        return try await perform(path: "/mandate-settings", method: "POST", bodyData: body)
+    }
+
+    // TEMP(new-user-testing): developer endpoints for switching test states.
+    func devLoadDemo() async throws -> StateResponse {
+        try await perform(path: "/dev/load-demo", method: "POST")
+    }
+
+    func devResetNewUser() async throws -> StateResponse {
+        try await perform(path: "/dev/reset-new-user", method: "POST")
+    }
 }

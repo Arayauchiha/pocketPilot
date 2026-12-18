@@ -14,7 +14,9 @@ from backend.engine.wallet_engine import (
     route_to_goal_overflow,
     schedule_emandate_topup,
     shift_between_envelopes,
+    skip_emandate_topup,
     spend_from_envelope,
+    update_mandate_settings,
 )
 
 __all__ = [
@@ -33,5 +35,7 @@ __all__ = [
     "route_to_goal_overflow",
     "schedule_emandate_topup",
     "shift_between_envelopes",
+    "skip_emandate_topup",
     "spend_from_envelope",
+    "update_mandate_settings",
 ]

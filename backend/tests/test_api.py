@@ -63,13 +63,33 @@ def test_onboard_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert data["wallet"]["wallet_balance_paisa"] == 930_000
 
 
-def test_onboard_missing_api_key_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_onboard_without_api_key_uses_offline_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    # TEMP(no-gemini): when Gemini is set up, restore the old test that expects a 503 here.
     def _raise(_: str) -> OnboardingPlan:
         raise MissingGeminiAPIKeyError("Missing GEMINI_API_KEY")
 
     monkeypatch.setattr(copilot, "parse_onboarding_prompt", _raise)
-    res = client.post("/onboard", json={"raw_text": "18k allowance"})
-    assert res.status_code == 503
+    res = client.post(
+        "/onboard",
+        json={"raw_text": "Ghar se 18k aata hai. 8k PG rent aur 700 wifi. Goa trip ke liye 30 din mein 3k bachana hai."},
+    )
+    assert res.status_code == 200
+    plan = res.json()["plan"]
+    assert plan["monthly_allowance_paisa"] == 1_800_000
+    assert sum(b["amount_paisa"] for b in plan["fixed_bills"]) == 870_000
+    assert plan["goal_amount_paisa"] == 300_000
+
+    res = client.post("/onboard", json={"raw_text": "I want to save for a trip"})
+    assert res.status_code == 422
+
+
+def test_new_user_and_demo_dev_endpoints() -> None:
+    # TEMP(new-user-testing)
+    state = client.post("/dev/reset-new-user").json()["wallet"]
+    assert state["wallet_balance_paisa"] == 0
+    assert state["action_log"] == []
+    state = client.post("/dev/load-demo").json()["wallet"]
+    assert state["action_log"][0]["action_type"] == "ONBOARDING_ALLOCATION"
 
 
 def test_transactions_and_categorize(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,3 +199,53 @@ def test_trust_mode_and_emandate_24h_flow() -> None:
 
     # Unknown mandate returns 404
     assert client.post("/emandate/em_missing/execute").status_code == 404
+
+
+def test_mandate_cap_pause_and_skip() -> None:
+    # Lower the per-reload limit: a reload above it is refused
+    res = client.post("/mandate-settings", json={"autopay_cap_paisa": 500_000})
+    assert res.status_code == 200
+    assert res.json()["wallet"]["autopay_cap_paisa"] == 500_000
+    res = client.post(
+        "/emandate/schedule",
+        json={"amount_paisa": 600_000, "target_envelope": "FOOD", "one_time_pin_verified": True},
+    )
+    assert res.status_code == 400
+
+    # Out-of-range limits are rejected
+    assert client.post("/mandate-settings", json={"autopay_cap_paisa": 10_000}).status_code == 400
+    assert client.post("/mandate-settings", json={"autopay_cap_paisa": 2_000_000}).status_code == 400
+
+    # Schedule within the limit, then skip it: no debit, cannot execute afterwards
+    res = client.post(
+        "/emandate/schedule",
+        json={"amount_paisa": 400_000, "target_envelope": "FOOD", "one_time_pin_verified": True},
+    )
+    assert res.status_code == 200
+    mandate_id = res.json()["mandate"]["mandate_id"]
+    vault_before = res.json()["wallet"]["bank_vault_paisa"]
+
+    res = client.post(f"/emandate/{mandate_id}/skip")
+    assert res.status_code == 200
+    assert res.json()["mandate"]["status"] == EMandateStatus.CANCELLED.value
+    assert res.json()["wallet"]["bank_vault_paisa"] == vault_before
+    assert res.json()["wallet"]["action_log"][-1]["action_type"] == "TOPUP_SKIPPED"
+
+    res = client.post(f"/emandate/{mandate_id}/execute", json={"simulate_hours_elapsed": 24})
+    assert res.status_code == 400
+    assert client.post("/emandate/does_not_exist/skip").status_code == 404
+
+    # Pausing blocks new reloads; resuming allows them again
+    res = client.post("/mandate-settings", json={"paused": True})
+    assert res.json()["wallet"]["mandate_paused"] is True
+    res = client.post(
+        "/emandate/schedule",
+        json={"amount_paisa": 100_000, "target_envelope": "FOOD", "one_time_pin_verified": True},
+    )
+    assert res.status_code == 400
+    client.post("/mandate-settings", json={"paused": False})
+    res = client.post(
+        "/emandate/schedule",
+        json={"amount_paisa": 100_000, "target_envelope": "FOOD", "one_time_pin_verified": True},
+    )
+    assert res.status_code == 200

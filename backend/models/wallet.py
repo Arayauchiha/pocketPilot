@@ -20,6 +20,7 @@ FULL_KYC_CAP_PAISA = 20_000_000   # ₹2,00,000
 
 # RBI Digital Payments – E-mandate Framework (2026)
 UPI_AUTOPAY_MAX_TX_PAISA = 1_500_000  # ₹15,000 per transaction
+UPI_AUTOPAY_MIN_CAP_PAISA = 50_000    # ₹500: lowest per-reload limit a user can set
 PRE_DEBIT_NOTICE_HOURS = 24
 
 
@@ -70,6 +71,13 @@ class WalletState(BaseModel):
     pending_topups: List[EMandateTopUp] = Field(default_factory=list)
     action_log: List[ActionLogEntry] = Field(default_factory=list)
     month_end_date: Optional[date] = None
+    # User-controlled UPI AutoPay settings (RBI e-mandate: user can cap, pause or revoke anytime)
+    autopay_cap_paisa: int = Field(
+        default=UPI_AUTOPAY_MAX_TX_PAISA,
+        ge=UPI_AUTOPAY_MIN_CAP_PAISA,
+        le=UPI_AUTOPAY_MAX_TX_PAISA,
+    )
+    mandate_paused: bool = False
 
     @property
     def kyc_cap_paisa(self) -> int:

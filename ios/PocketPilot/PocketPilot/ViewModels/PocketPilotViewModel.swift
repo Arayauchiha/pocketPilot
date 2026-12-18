@@ -13,6 +13,14 @@ final class PocketPilotViewModel {
     var isLoading: Bool = false
     var errorMessage: String?
     var statusBanner: String?
+    var selectedTab: AppTab = .home
+    /// True once the first /state call has finished (successfully or not).
+    var hasLoadedOnce: Bool = false
+
+    /// A user is set up once the engine has run an onboarding allocation.
+    var isOnboarded: Bool {
+        wallet?.actionLog.contains { $0.actionType == "ONBOARDING_ALLOCATION" } ?? false
+    }
 
     var baseURL: String {
         didSet {
@@ -44,6 +52,7 @@ final class PocketPilotViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+        hasLoadedOnce = true
     }
 
     func submitOnboarding(rawText: String, kycLevel: KYCLevel) async -> Bool {
@@ -181,6 +190,59 @@ final class PocketPilotViewModel {
             wallet = res.wallet
             await refreshState()
             statusBanner = "Executed \(mandateId): Wallet funded."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func skipEMandate(mandateId: String) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            let res = try await apiClient.skipEMandate(mandateId: mandateId)
+            wallet = res.wallet
+            statusBanner = "Skipped this reload. No money will leave your bank."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func updateMandateSettings(capPaisa: Int? = nil, paused: Bool? = nil) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            let res = try await apiClient.updateMandateSettings(capPaisa: capPaisa, paused: paused)
+            wallet = res.wallet
+            safeToSpend = res.safeToSpend
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - TEMP(new-user-testing)
+
+    func loadDemo() async {
+        await applyDevState { try await self.apiClient.devLoadDemo() }
+        await loadTransactions(limit: 30)
+    }
+
+    func resetToNewUser() async {
+        await applyDevState { try await self.apiClient.devResetNewUser() }
+        selectedTab = .home
+    }
+
+    private func applyDevState(_ call: () async throws -> StateResponse) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let res = try await call()
+            wallet = res.wallet
+            safeToSpend = res.safeToSpend
         } catch {
             errorMessage = error.localizedDescription
         }

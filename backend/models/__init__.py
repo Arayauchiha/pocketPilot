@@ -14,6 +14,7 @@ from backend.models.wallet import (
     MIN_KYC_CAP_PAISA,
     PRE_DEBIT_NOTICE_HOURS,
     UPI_AUTOPAY_MAX_TX_PAISA,
+    UPI_AUTOPAY_MIN_CAP_PAISA,
     ActionLogEntry,
     EMandateTopUp,
     Envelope,
@@ -42,6 +43,7 @@ __all__ = [
     "TrustMode",
     "TxnType",
     "UPI_AUTOPAY_MAX_TX_PAISA",
+    "UPI_AUTOPAY_MIN_CAP_PAISA",
     "WalletState",
     "kyc_cap_for_level",
 ]

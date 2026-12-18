@@ -199,6 +199,8 @@ struct WalletState: Codable {
     let pendingTopups: [EMandateTopUp]
     let actionLog: [ActionLogEntry]
     let monthEndDate: String?
+    let autopayCapPaisa: Int
+    let mandatePaused: Bool
 
     func envelope(_ name: EnvelopeName) -> Envelope {
         envelopes[name.rawValue] ?? Envelope(name: name, balancePaisa: 0, allocatedPaisa: 0)
@@ -215,6 +217,8 @@ struct WalletState: Codable {
         case pendingTopups = "pending_topups"
         case actionLog = "action_log"
         case monthEndDate = "month_end_date"
+        case autopayCapPaisa = "autopay_cap_paisa"
+        case mandatePaused = "mandate_paused"
     }
 }
 
@@ -471,6 +475,16 @@ struct ExecuteEMandateRequest: Codable {
 
     enum CodingKeys: String, CodingKey {
         case simulateHoursElapsed = "simulate_hours_elapsed"
+    }
+}
+
+struct MandateSettingsRequest: Codable {
+    let autopayCapPaisa: Int?
+    let paused: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case autopayCapPaisa = "autopay_cap_paisa"
+        case paused
     }
 }
 
