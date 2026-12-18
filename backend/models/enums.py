@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from enum import Enum
+
+
+class KYCLevel(str, Enum):
+    MIN_KYC = "MIN_KYC"    # Max ₹10,000 (1,000,000 paisa)
+    FULL_KYC = "FULL_KYC"  # Max ₹2,00,000 (20,000,000 paisa)
+
+
+class TrustMode(str, Enum):
+    ADVISE = "ADVISE"
+    COPILOT = "COPILOT"
+    AUTOPILOT = "AUTOPILOT"
+
+
+class EnvelopeName(str, Enum):
+    FOOD = "FOOD"
+    COMMUTE = "COMMUTE"
+    ESSENTIALS = "ESSENTIALS"
+    LIFESTYLE = "LIFESTYLE"
+    BUFFER = "BUFFER"
+    GOAL_POCKET = "GOAL_POCKET"
+
+
+class SpendStatus(str, Enum):
+    COMPLETED = "COMPLETED"
+    COMPLETED_WITH_SPILLOVER = "COMPLETED_WITH_SPILLOVER"
+    REQUIRES_REALITY_CHECK = "REQUIRES_REALITY_CHECK"
+    REJECTED = "REJECTED"
+
+
+class EMandateStatus(str, Enum):
+    PENDING_NOTICE = "PENDING_NOTICE"
+    EXECUTABLE = "EXECUTABLE"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+
+class ActionType(str, Enum):
+    ONBOARDING_ALLOCATION = "ONBOARDING_ALLOCATION"
+    SPEND = "SPEND"
+    SPILLOVER_TRANSFER = "SPILLOVER_TRANSFER"
+    INTERNAL_SHIFT = "INTERNAL_SHIFT"
+    TOPUP_SCHEDULED = "TOPUP_SCHEDULED"
+    TOPUP_EXECUTED = "TOPUP_EXECUTED"
+    GOAL_OVERFLOW_ROUTED = "GOAL_OVERFLOW_ROUTED"
+    REALITY_CHECK_OVERRIDE = "REALITY_CHECK_OVERRIDE"
+    REVERT = "REVERT"
+
+
+class RailType(str, Enum):
+    BANK = "BANK"
+    UPI = "UPI"
+    WALLET = "WALLET"
+
+
+class TxnType(str, Enum):
+    CREDIT = "CREDIT"
+    DEBIT = "DEBIT"

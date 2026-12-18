@@ -1,0 +1,156 @@
+import Foundation
+
+enum PocketPilotAPIError: LocalizedError {
+    case invalidURL(String)
+    case serverError(statusCode: Int, message: String)
+    case decodingError(Error)
+    case transportError(Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL(let raw):
+            return "Invalid backend URL: \(raw)"
+        case .serverError(let code, let message):
+            return "Server error (\(code)): \(message)"
+        case .decodingError(let err):
+            return "Response decoding failed: \(err.localizedDescription)"
+        case .transportError(let err):
+            return "Network error: \(err.localizedDescription)"
+        }
+    }
+}
+
+final class PocketPilotAPIClient {
+    var baseURLString: String
+    private let session: URLSession
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
+
+    init(baseURLString: String = "http://localhost:8000", session: URLSession = .shared) {
+        self.baseURLString = baseURLString
+        self.session = session
+    }
+
+    private func makeURL(path: String) throws -> URL {
+        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(trimmed)\(path)") else {
+            throw PocketPilotAPIError.invalidURL("\(trimmed)\(path)")
+        }
+        return url
+    }
+
+    private func perform<T: Decodable>(
+        path: String,
+        method: String = "GET",
+        bodyData: Data? = nil
+    ) async throws -> T {
+        let url = try makeURL(path: path)
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 30
+        if let bodyData {
+            request.httpBody = bodyData
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw PocketPilotAPIError.transportError(error)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw PocketPilotAPIError.serverError(statusCode: -1, message: "Invalid HTTP response")
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            if let errPayload = try? decoder.decode(APIErrorPayload.self, from: data) {
+                throw PocketPilotAPIError.serverError(statusCode: http.statusCode, message: errPayload.detail)
+            }
+            let rawText = String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw PocketPilotAPIError.serverError(statusCode: http.statusCode, message: rawText)
+        }
+
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw PocketPilotAPIError.decodingError(error)
+        }
+    }
+
+    // MARK: - Endpoints
+
+    func health() async throws -> HealthResponse {
+        try await perform(path: "/health")
+    }
+
+    func fetchState() async throws -> StateResponse {
+        try await perform(path: "/state")
+    }
+
+    func onboard(rawText: String, kycLevel: KYCLevel) async throws -> OnboardResponse {
+        let body = try encoder.encode(OnboardRequest(rawText: rawText, kycLevel: kycLevel))
+        return try await perform(path: "/onboard", method: "POST", bodyData: body)
+    }
+
+    func fetchTransactions(limit: Int? = nil) async throws -> TransactionsResponse {
+        let path = limit.map { "/transactions?limit=\($0)" } ?? "/transactions"
+        return try await perform(path: path)
+    }
+
+    func categorizeTransaction(txnId: String) async throws -> CategorizationResult {
+        let body = try encoder.encode(CategorizeRequest(txnId: txnId))
+        return try await perform(path: "/transactions/categorize", method: "POST", bodyData: body)
+    }
+
+    func simulatePurchase(
+        purchaseDesc: String,
+        amountPaisa: Int,
+        envelope: EnvelopeName,
+        remainingDays: Int,
+        commit: Bool = false,
+        allowRealityCheckOverride: Bool = false
+    ) async throws -> SimulatePurchaseResponse {
+        let payload = SimulatePurchaseRequest(
+            purchaseDesc: purchaseDesc,
+            amountPaisa: amountPaisa,
+            envelope: envelope,
+            remainingDays: remainingDays,
+            commit: commit,
+            allowRealityCheckOverride: allowRealityCheckOverride
+        )
+        let body = try encoder.encode(payload)
+        return try await perform(path: "/simulate-purchase", method: "POST", bodyData: body)
+    }
+
+    func revertAction(actionId: String) async throws -> RevertResponse {
+        try await perform(path: "/revert/\(actionId)", method: "POST")
+    }
+
+    func updateTrustMode(_ mode: TrustMode) async throws -> StateResponse {
+        let body = try encoder.encode(TrustModeRequest(trustMode: mode))
+        return try await perform(path: "/trust-mode", method: "POST", bodyData: body)
+    }
+
+    func scheduleEMandate(
+        amountPaisa: Int,
+        targetEnvelope: EnvelopeName,
+        oneTimePinVerified: Bool
+    ) async throws -> EMandateResponse {
+        let payload = ScheduleEMandateRequest(
+            amountPaisa: amountPaisa,
+            targetEnvelope: targetEnvelope,
+            oneTimePinVerified: oneTimePinVerified
+        )
+        let body = try encoder.encode(payload)
+        return try await perform(path: "/emandate/schedule", method: "POST", bodyData: body)
+    }
+
+    func executeEMandate(mandateId: String, simulateHoursElapsed: Int = 0) async throws -> EMandateResponse {
+        let body = try encoder.encode(ExecuteEMandateRequest(simulateHoursElapsed: simulateHoursElapsed))
+        return try await perform(path: "/emandate/\(mandateId)/execute", method: "POST", bodyData: body)
+    }
+}
